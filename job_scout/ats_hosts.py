@@ -82,7 +82,7 @@ def workday_tenant(url):
     """The company's Workday account space for a Workday job URL, else None.
     Workday accounts and passwords are per tenant:
       https://acme.wd5.myworkdayjobs.com/en-US/External/job/...  -> "acme"
-      https://wd1.myworkdaysite.com/en-US/recruiting/wf/Jobs/... -> "wf"
+      https://wd3.myworkdaysite.com/en-US/recruiting/globex/Jobs/... -> "globex"
     (on myworkdaysite.com the host is shared, the tenant is in the path)."""
     if ats_for(url) != "workday":
         return None

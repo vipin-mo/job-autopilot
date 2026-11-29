@@ -12,7 +12,7 @@ from job_scout.runner import config
 ROOT = Path(__file__).resolve().parents[1]
 SECRETS = {"ATS_PASSWORD": "pw-ats", "GMAIL_APP_PASSWORD": "pw-gmail", "ANTHROPIC_API_KEY": "sk-test",
            "GMAIL_CLIENT_SECRET": "cs", "CLIENT_SECRET": "cs2", "WORKDAY_PW_ACME": "pw-acme",
-           "WORKDAY_PW_WF": "pw-wf"}
+           "WORKDAY_PW_GLOBEX": "pw-globex"}
 KEEP = {"JOB_DAILY_CAP": "3", "RUNNER_MIN_PAY": "100000", "JOB_DATA_DIR": os.environ["JOB_DATA_DIR"],
         "ATS_EMAIL": "me@example.com", "CLAUDE_CODE_OAUTH_TOKEN": "cli-login"}
 

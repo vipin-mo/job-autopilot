@@ -59,7 +59,7 @@ def workday_password(tenant):
     key wins (set by you for accounts that already exist with a different
     password), else ATS_PASSWORD.
       acme.wd5.myworkdayjobs.com/...         -> WORKDAY_PW_ACME, then ATS_PASSWORD
-      wd1.myworkdaysite.com/recruiting/wf/... -> WORKDAY_PW_WF,   then ATS_PASSWORD
+      wd3.myworkdaysite.com/recruiting/globex/... -> WORKDAY_PW_GLOBEX, then ATS_PASSWORD
     One password per account: the runner only ever tries this one, so it can't
     lock the account out."""
     return get(workday_pw_key(tenant)) or get("ATS_PASSWORD")

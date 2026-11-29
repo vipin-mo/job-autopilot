@@ -148,7 +148,7 @@ Jobs on sites without a form adapter are listed in `data/needs_you.md`.
   `WORKDAY_PW_<TENANT>`: the first part of the host
   (`acme.wd5.myworkdayjobs.com` → `WORKDAY_PW_ACME`), or for
   `myworkdaysite.com` links the part after `/recruiting/`
-  (`wd1.myworkdaysite.com/recruiting/wf/...` → `WORKDAY_PW_WF`).
+  (`wd3.myworkdaysite.com/recruiting/globex/...` → `WORKDAY_PW_GLOBEX`).
   **Accounts you already have:** after a failed sign-in the runner checks
   Gmail for past mail from `<tenant>@myworkday.com` to decide whether an
   account exists. A code-only inbox (see Gmail below) has no old mail, so it
