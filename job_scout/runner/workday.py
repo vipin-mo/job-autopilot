@@ -444,7 +444,7 @@ def _reset_password(page, host, tenant, account, email, pw, back_to_form, shot):
         return f"auto-reset needs Gmail: {e}"
     link = gmail.find_link(msg, host, r"reset|password|token|forgot", fallback=False)
     if not link:
-        return "auto-reset: no reset link in email within 5 min"
+        return "auto-reset: " + gmail.no_link_reason(msg, host, "password-reset")
     page.goto(link, wait_until="domcontentloaded", timeout=60000)
     page.wait_for_timeout(4000)
     shot("reset-1-page")
@@ -568,7 +568,7 @@ def _authenticate(page, host, tenant, account, back_to_form, shot, dry=False):
     link = gmail.find_link(msg, host) if msg else None
     if not link:
         return ("Workday account not usable yet: sign-in after creating it failed "
-                f"({' '.join(_errors(page))[:150]}) and no verification email arrived within 5 min")
+                f"({' '.join(_errors(page))[:150]}) and " + gmail.no_link_reason(msg, host, "verification"))
     page.goto(link, wait_until="domcontentloaded", timeout=60000)
     page.wait_for_timeout(5000)
     shot("auth-4-verified")

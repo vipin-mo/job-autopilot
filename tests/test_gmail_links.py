@@ -45,3 +45,12 @@ def test_myworkdaysite_link_on_the_shared_host():
     host = "wd3.myworkdaysite.com"
     link = "https://wd3.myworkdaysite.com/en-US/recruiting/acme/Careers/activate?token=1"
     assert gmail.find_link(link, host) == link
+
+
+def test_no_link_reason_tells_missing_email_from_tracked_link():
+    assert gmail.no_link_reason(None, HOST, "verification") == "no verification email arrived within 5 min"
+    tracked = "Verify: https://click.tracker.example/ls/click?upn=SECRET-TOKEN-123 https://www.workday.com/privacy"
+    why = gmail.no_link_reason(tracked, HOST, "verification")
+    assert "arrived but has no link on " + HOST in why
+    assert "click.tracker.example" in why and "www.workday.com" in why
+    assert "SECRET-TOKEN-123" not in why       # hosts only: links carry one-time tokens
