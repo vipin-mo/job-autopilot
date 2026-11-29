@@ -47,14 +47,20 @@ def child_env():
             if k not in SECRET_KEYS and not k.startswith("WORKDAY_PW_")}
 
 
-def workday_password(host):
-    """Password for one Workday tenant. A per-company key wins (set by you for
-    accounts that already exist with a different password), else ATS_PASSWORD.
-      host "acme.wd5.myworkdayjobs.com" -> WORKDAY_PW_ACME, then ATS_PASSWORD
+def workday_pw_key(tenant):
+    """The .env key for one tenant's password: "acme" -> WORKDAY_PW_ACME."""
+    return "WORKDAY_PW_" + "".join(c if c.isalnum() else "_" for c in tenant.upper())
+
+
+def workday_password(tenant):
+    """Password for one Workday tenant (ats_hosts.workday_tenant). A per-company
+    key wins (set by you for accounts that already exist with a different
+    password), else ATS_PASSWORD.
+      acme.wd5.myworkdayjobs.com/...         -> WORKDAY_PW_ACME, then ATS_PASSWORD
+      wd1.myworkdaysite.com/recruiting/wf/... -> WORKDAY_PW_WF,   then ATS_PASSWORD
     One password per account: the runner only ever tries this one, so it can't
     lock the account out."""
-    label = host.split(".")[0].upper().replace("-", "_")
-    return get(f"WORKDAY_PW_{label}") or get("ATS_PASSWORD")
+    return get(workday_pw_key(tenant)) or get("ATS_PASSWORD")
 
 
 RESUME = paths.resume_pdf()

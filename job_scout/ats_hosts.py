@@ -51,6 +51,31 @@ def ats_for(url):
     return None
 
 
+def workday_tenant(url):
+    """The company's Workday account space for a Workday job URL, else None.
+    Workday accounts and passwords are per tenant:
+      https://acme.wd5.myworkdayjobs.com/en-US/External/job/...  -> "acme"
+      https://wd1.myworkdaysite.com/en-US/recruiting/wf/Jobs/... -> "wf"
+    (on myworkdaysite.com the host is shared, the tenant is in the path)."""
+    if ats_for(url) != "workday":
+        return None
+    host = hostname(url)
+    if on_domain(host, "myworkdaysite.com"):
+        parts = [p for p in urlsplit(url).path.split("/") if p]
+        i = parts.index("recruiting") + 1 if "recruiting" in parts else len(parts)
+        return parts[i].lower() if i < len(parts) else None
+    return host.split(".")[0]
+
+
+def workday_account(url):
+    """Key for one Workday account: the host, plus the tenant when the host
+    is shared by many companies (myworkdaysite.com)."""
+    host, tenant = hostname(url), workday_tenant(url)
+    if not tenant:
+        return None
+    return f"{host}/{tenant}" if on_domain(host, "myworkdaysite.com") else host
+
+
 def suspicious(url):
     """Why a job link should not be followed at all, or None if it's fine.
     Non-ATS employer sites are fine (they go to the "needs you" list)."""

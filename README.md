@@ -134,7 +134,10 @@ Jobs on sites without a form adapter are listed in `data/needs_you.md`.
 
 - **Workday:** set `ATS_EMAIL` / `ATS_PASSWORD` in `.env`. The runner signs
   in, or creates the account on a new tenant. Per-tenant passwords go in
-  `WORKDAY_PW_<TENANT>`.
+  `WORKDAY_PW_<TENANT>`: the first part of the host
+  (`acme.wd5.myworkdayjobs.com` → `WORKDAY_PW_ACME`), or for
+  `myworkdaysite.com` links the part after `/recruiting/`
+  (`wd1.myworkdaysite.com/recruiting/wf/...` → `WORKDAY_PW_WF`).
 - **Gmail:** lets the runner read emailed security codes (Greenhouse
   "confirm you're human" codes) and Workday verification links. It only
   searches and reads; nothing is marked read, moved, deleted or sent. It

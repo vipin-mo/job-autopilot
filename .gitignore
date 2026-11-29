@@ -4,6 +4,7 @@ data/
 secrets/
 runs/
 .env
+.claude/settings.local.json
 .env.*
 !.env.example
 *.pdf
