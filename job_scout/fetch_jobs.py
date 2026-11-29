@@ -94,9 +94,15 @@ def fetch_greenhouse(token):
     for j in data.get("jobs", []):
         loc = (j.get("location") or {}).get("name", "")
         if keep(j.get("title", ""), loc, token):
+            url = j.get("absolute_url", "")
+            if ats_hosts.ats_for(url) != "greenhouse" and j.get("id"):
+                # absolute_url is the company's own careers site (no form the
+                # runner can fill): keep the Greenhouse posting URL instead;
+                # the Greenhouse adapter opens its embed form if it redirects
+                url = f"https://job-boards.greenhouse.io/{token}/jobs/{j['id']}"
             out.append({"source": f"greenhouse/{token}", "company": company_name(token),
                         "title": j["title"], "location": loc,
-                        "url": j.get("absolute_url", ""), "h1b_sponsorship": "unknown",
+                        "url": url, "h1b_sponsorship": "unknown",
                         "red_flags": red_flags_for("unknown")})
     return out
 

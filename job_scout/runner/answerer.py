@@ -170,9 +170,25 @@ def assert_sandboxed():
                      f"or ANTHROPIC_API_KEY set?): {(proc.stderr or proc.stdout)[-300:]}")
 
 
+# Never sent to the model: the EEO answers (gender, race, veteran, disability,
+# sexual orientation...). answers_table fills those fields straight from
+# profile.json; a question it doesn't recognise comes back as "needs you".
+PRIVATE_PROFILE_KEYS = ("eeo",)
+
+
+def _source_text(name):
+    text = (paths.PROFILE_DIR / name).read_text()
+    if name == "profile.json":
+        prof = json.loads(text)
+        for k in PRIVATE_PROFILE_KEYS:
+            prof.pop(k, None)
+        text = json.dumps(prof, indent=1, ensure_ascii=False)
+    return text
+
+
 def _sources():
     return "\n\n".join(
-        f'<source path="{p}">\n{(paths.PROFILE_DIR / p).read_text()}\n</source>'
+        f'<source path="{p}">\n{_source_text(p)}\n</source>'
         for p in SOURCES if (paths.PROFILE_DIR / p).exists())
 
 

@@ -25,7 +25,20 @@ NEEDS_SPONSOR = str(config.paths.profile()["work_auth"].get("needs_sponsorship",
 
 AUTO_APPLY = [sys.executable, str(config.ROOT / "job_scout" / "auto_apply.py")]
 INFLIGHT = config.RUNS_DIR / "inflight.json"
-SESSION = config.RUNS_DIR / "session.json"
+# Saved sign-in cookies (Playwright storage_state) for RUNNER_NO_PASSWORD
+# passes: a credential, so it lives in secrets/, not next to the run artifacts.
+SESSION = config.paths.SECRETS_DIR / "browser_session.json"
+OLD_SESSION = config.RUNS_DIR / "session.json"   # where earlier versions kept it
+
+
+def move_old_session():
+    """Move a session saved by an earlier version from runs/ to secrets/."""
+    if OLD_SESSION.exists():
+        SESSION.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if SESSION.exists():
+            OLD_SESSION.unlink()
+        else:
+            OLD_SESSION.replace(SESSION)
 NEEDS_YOU = config.paths.DATA_DIR / "needs_you.md"
 
 
@@ -81,15 +94,34 @@ def gate(e):
 
 
 def recover_inflight(dry):
-    """A crash after clicking submit must never lead to a second submit."""
+    """A crash after clicking submit must never lead to a second submit: the
+    job is recorded "unverified" (never retried on its own). The marker is
+    only removed once that's recorded, and never by a dry run."""
     if not INFLIGHT.exists():
         return
+    if dry:
+        print(f"  [dry-run] {INFLIGHT} holds a job submitted by a crashed run; a real run records it")
+        return
+    left = []
     for url in json.loads(INFLIGHT.read_text()):
         try:
             record(url, "unverified", "runner stopped right after clicking submit; check email", dry)
-        except subprocess.CalledProcessError:
-            pass
+        except subprocess.CalledProcessError as e:
+            if "already recorded as submitted" not in (e.stderr or ""):
+                left.append(url)
+    if left:
+        sys.exit(f"could not record the job(s) a crashed run had just submitted: {left}. "
+                 f"Record them with auto_apply.py record, then delete {INFLIGHT}.")
     INFLIGHT.unlink()
+
+
+def after_submit(url, status, note, dry):
+    """Record a post-submit outcome, then clear the in-flight marker. In that
+    order: if recording fails, the marker survives, so the next run records
+    the job as unverified instead of applying to it again."""
+    out = record(url, status, note, dry)
+    INFLIGHT.unlink(missing_ok=True)
+    return out
 
 
 CODE_MAIL_QUERY = ('(subject:"security code" OR subject:"verification" OR subject:"verify" '
@@ -109,6 +141,14 @@ def _enter_emailed_code(page, since):
         return "code email found but no code parsed"
     if not form.enter_security_code(page, code):
         return "no code field / verify button on the page"
+    return None
+
+
+def left_ats(page, ad):
+    """Reason to stop if the form page isn't on the job's ATS (a redirect
+    took it elsewhere), else None: answers are only ever typed on the ATS."""
+    if ats_hosts.ats_for(page.url) != ad.name:
+        return f"form page left {ad.name}: now on {ats_hosts.hostname(page.url) or page.url[:80]}"
     return None
 
 
@@ -147,6 +187,9 @@ def apply_one(page, job, run_dir, dry):
         return workday.apply(page, job, dry, record, shot, inflight, dump)
 
     ad.open_form(page, job["url"])
+    why = left_ats(page, ad)
+    if why:
+        return record(job["url"], "blocked", why, dry)
     if form.captcha_visible(page):
         return record(job["url"], "blocked", "captcha on load", dry)
 
@@ -183,6 +226,9 @@ def apply_one(page, job, run_dir, dry):
         qs = "; ".join(n["question"][:120] for n in needs[:5])
         return record(job["url"], "blocked", f"needs you: {qs}", dry)
 
+    why = left_ats(page, ad)
+    if why:
+        return record(job["url"], "blocked", why, dry)
     unfilled = form.fill_all(page, fields, answers)
     if unfilled:
         shot("prefill")
@@ -201,12 +247,10 @@ def apply_one(page, job, run_dir, dry):
     page.wait_for_timeout(6000)
     if form.confirmed(page):
         after = shot("confirmation")
-        INFLIGHT.unlink()
-        return record(job["url"], "submitted", f"confirmation seen; screenshot {after}", dry)
+        return after_submit(job["url"], "submitted", f"confirmation seen; screenshot {after}", dry)
     if form.captcha_visible(page):
-        INFLIGHT.unlink()
         shot("captcha")
-        return record(job["url"], "blocked", "captcha after submit (not solved; finish by hand)", dry)
+        return after_submit(job["url"], "blocked", "captcha after submit (not solved; finish by hand)", dry)
     if form.SECURITY_CODE_RX.search(form.page_text(page, 60000)):
         # emailed one-time code: read it from your inbox (Gmail App
         # Password or OAuth token, optional) and enter it. CAPTCHAs are never solved.
@@ -216,24 +260,22 @@ def apply_one(page, job, run_dir, dry):
             page.wait_for_timeout(6000)
             if form.confirmed(page):
                 after = shot("confirmation")
-                INFLIGHT.unlink(missing_ok=True)
-                return record(job["url"], "submitted", f"emailed code entered; confirmation seen; screenshot {after}", dry)
+                return after_submit(job["url"], "submitted",
+                                    f"emailed code entered; confirmation seen; screenshot {after}", dry)
             if form.captcha_visible(page):
-                INFLIGHT.unlink(missing_ok=True)
                 shot("captcha")
-                return record(job["url"], "blocked", "captcha after security code (not solved; finish by hand)", dry)
+                return after_submit(job["url"], "blocked",
+                                    "captcha after security code (not solved; finish by hand)", dry)
             why = "code entered but no confirmation seen"
         after = shot("after-code")
-        INFLIGHT.unlink(missing_ok=True)
         status = "unverified" if why.startswith("code entered") else "blocked"
-        return record(job["url"], status, f"emailed security code: {why}; screenshot {after}", dry)
+        return after_submit(job["url"], status, f"emailed security code: {why}; screenshot {after}", dry)
     errs = form.validation_errors(page)
     after = shot("after-submit")
-    INFLIGHT.unlink()
     still_on_form = ad.submit_button(page).is_visible()
     if errs and still_on_form:  # the ATS rejected the form client-side: nothing was filed
-        return record(job["url"], "failed", "validation errors: " + " | ".join(errs), dry)
-    return record(job["url"], "unverified", f"no confirmation seen; screenshot {after}", dry)
+        return after_submit(job["url"], "failed", "validation errors: " + " | ".join(errs), dry)
+    return after_submit(job["url"], "unverified", f"no confirmation seen; screenshot {after}", dry)
 
 
 def main():
@@ -274,6 +316,7 @@ def main():
     run_dir.mkdir(parents=True)
     print(f"{len(supported)} job(s) to run, {len(manual)} need you; artifacts in {run_dir}")
 
+    move_old_session()
     no_pw = config.get("RUNNER_NO_PASSWORD") == "1"
     with sync_playwright() as pw:
         if no_pw and SESSION.exists():  # reuse a saved sign-in; never type the password
@@ -299,14 +342,14 @@ def main():
             except Exception as e:  # noqa: BLE001
                 (run_dir / f"{job['slug']}-error.txt").write_text(traceback.format_exc())
                 if INFLIGHT.exists():
-                    INFLIGHT.unlink()
-                    record(job["url"], "unverified", f"error after submit click: {type(e).__name__}", args.dry_run)
+                    after_submit(job["url"], "unverified", f"error after submit click: {type(e).__name__}",
+                                 args.dry_run)
                 else:
                     record(job["url"], "failed", f"runner error: {type(e).__name__}: {str(e)[:300]}", args.dry_run)
             finally:
                 page.close()
         try:  # persist the authenticated session so a no-password pass can reuse it
-            config.RUNS_DIR.mkdir(parents=True, exist_ok=True)
+            SESSION.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             ctx.storage_state(path=str(SESSION))
         except Exception:
             pass
@@ -322,4 +365,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    with config.run_lock():
+        main()

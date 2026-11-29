@@ -136,6 +136,22 @@ def find_link(text, host, pattern=r"verif|activat|confirm|token", fallback=True)
     return hit or (links[0] if fallback and links else None)
 
 
+def link_hosts(text):
+    """The distinct hosts the email's links point to, for error messages:
+    hosts only, never the full link (links carry one-time tokens)."""
+    links = re.findall(r'https?://[^\s"\'<>]+', text or "")
+    return sorted({ats_hosts.hostname(l) or "?" for l in links})
+
+
+def no_link_reason(msg, host, what):
+    """Why no usable link came out of a (possibly missing) email."""
+    if not msg:
+        return f"no {what} email arrived within 5 min"
+    seen = ", ".join(link_hosts(msg)[:6]) or "none"
+    return (f"the {what} email arrived but has no link on {host} (its links go to: {seen}; "
+            f"a click-tracking redirect is never followed, open the email and finish by hand)")
+
+
 def find_code(text):
     m = re.search(r"\b(\d{6})\b", re.sub(r"<[^>]+>", " ", text or ""))
     return m.group(1) if m else None
