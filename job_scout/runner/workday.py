@@ -5,7 +5,8 @@ once at Review.
 
 The password is only ever passed to page.fill() on Workday's own password
 inputs, and only after checking that the page is https on the job's own
-Workday host (_require_host); it is not logged, screenshotted (fields are masked), or sent to the
+Workday account (_require_host: the host, and on shared myworkdaysite.com
+hosts also the company in the path); it is not logged, screenshotted (fields are masked), or sent to the
 answer model. A visible CAPTCHA, a verification step we can't complete by
 email, or a sign-in failure on an existing account -> blocked.
 """
@@ -30,13 +31,16 @@ class WrongHost(Exception):
     """The page left the job's Workday host: credentials are never typed there."""
 
 
-def _require_host(page, host):
-    """Raise WrongHost unless the page is https on exactly `host`, a real
-    Workday host. Checked right before every email/password fill, because a
-    redirect or a reset/verification link could have moved the page."""
-    if ats_hosts.ats_for(page.url) != "workday" or ats_hosts.hostname(page.url) != host:
+def _require_host(page, account):
+    """Raise WrongHost unless the page belongs to exactly this Workday account
+    (ats_hosts.workday_account): https on the job's own Workday host, and on
+    a shared myworkdaysite.com host also the same /recruiting/<company>/.
+    Checked right before every email/password fill, because a redirect or a
+    reset/verification link could have moved the page."""
+    got = ats_hosts.workday_account(page.url)
+    if got != account:
         raise WrongHost(f"refused to type Workday credentials: page is on "
-                        f"{ats_hosts.hostname(page.url) or page.url[:80]!r}, expected {host}")
+                        f"{got or ats_hosts.hostname(page.url) or page.url[:80]!r}, expected {account}")
 
 
 def _visible(page, sel, timeout=0):
@@ -109,11 +113,11 @@ def _signed_in(page):
     return bool(step) and not re.search(r"sign in|create account", step, re.I)
 
 
-def _sign_in(page, email, pw, host):
+def _sign_in(page, email, pw, account):
     if _visible(page, A("signInLink")) and not _visible(page, A("signInSubmitButton")):
         _click(page, "signInLink")
         page.wait_for_timeout(1500)
-    _require_host(page, host)
+    _require_host(page, account)
     page.locator(A("email")).fill(email)
     page.locator(A("password")).fill(pw)
     _click(page, "signInSubmitButton")
@@ -121,11 +125,11 @@ def _sign_in(page, email, pw, host):
     return _signed_in(page)
 
 
-def _create(page, email, pw, host):
+def _create(page, email, pw, account):
     if not _visible(page, A("createAccountSubmitButton")):
         _click(page, "createAccountLink")
         page.wait_for_timeout(1500)
-    _require_host(page, host)
+    _require_host(page, account)
     page.locator(A("email")).fill(email)
     page.locator(A("password")).fill(pw)
     page.locator(A("verifyPassword")).fill(pw)
@@ -407,7 +411,7 @@ def in_history_sections(page, fields):
         [ids, list(HISTORY_SECTIONS)]))
 
 
-def _reset_password(page, host, tenant, email, pw, back_to_form, shot):
+def _reset_password(page, host, tenant, account, email, pw, back_to_form, shot):
     """Forgot-password -> Gmail reset link -> set password to ATS_PASSWORD ->
     sign in. Returns None on success, else a reason string. Opt-in (the caller
     checks RUNNER_AUTO_RESET_PASSWORD); this actually changes the account password."""
@@ -422,7 +426,7 @@ def _reset_password(page, host, tenant, email, pw, back_to_form, shot):
     _click(page, "forgotPasswordLink")
     page.wait_for_timeout(2000)
     if _visible(page, A("email")):
-        _require_host(page, host)
+        _require_host(page, account)
         page.locator(A("email")).fill(email)
     for aid in ("resetPasswordSubmitButton", "submitButton", "forgotPasswordSubmitButton"):
         if _visible(page, A(aid)):
@@ -446,7 +450,7 @@ def _reset_password(page, host, tenant, email, pw, back_to_form, shot):
     shot("reset-1-page")
     if not _visible(page, A("password")):
         return "auto-reset: reset page has no password field (expired link?)"
-    _require_host(page, host)
+    _require_host(page, account)
     page.locator(A("password")).fill(pw)
     if _visible(page, A("verifyPassword")):
         page.locator(A("verifyPassword")).fill(pw)
@@ -464,7 +468,7 @@ def _reset_password(page, host, tenant, email, pw, back_to_form, shot):
     if _visible(page, A("SignInWithEmailButton")):
         _click(page, "SignInWithEmailButton")
         page.wait_for_timeout(1500)
-    if _signed_in(page) or _sign_in(page, email, pw, host):
+    if _signed_in(page) or _sign_in(page, email, pw, account):
         print(f"  auto-reset: {tenant} password reset to ATS_PASSWORD and signed in")
         return None
     shot("reset-3-signin")
@@ -502,7 +506,7 @@ def _authenticate(page, host, tenant, account, back_to_form, shot):
         page.wait_for_timeout(2000)
     if form.captcha_visible(page):
         return "captcha on Workday sign-in"
-    if _sign_in(page, email, pw, host):
+    if _sign_in(page, email, pw, account):
         _remember(account)
         return None
     shot("auth-1-signin")
@@ -514,7 +518,7 @@ def _authenticate(page, host, tenant, account, back_to_form, shot):
     # ATS_PASSWORD via "Forgot password" + the Gmail reset link; else report.
     existing = per_tenant or _had_account(tenant)
     if existing and config.get("RUNNER_AUTO_RESET_PASSWORD") == "1" :
-        rr = _reset_password(page, host, tenant, email, pw, back_to_form, shot)
+        rr = _reset_password(page, host, tenant, account, email, pw, back_to_form, shot)
         if rr is None:
             _remember(account)
             return None
@@ -528,7 +532,7 @@ def _authenticate(page, host, tenant, account, back_to_form, shot):
                 f"RUNNER_AUTO_RESET_PASSWORD. ({err[:80]})")
 
     since = time.time()
-    _create(page, email, pw, host)
+    _create(page, email, pw, account)
     shot("auth-2-created")
     if form.captcha_visible(page):
         return "captcha on Workday account creation"
@@ -547,7 +551,7 @@ def _authenticate(page, host, tenant, account, back_to_form, shot):
     if _visible(page, A("SignInWithEmailButton")):
         _click(page, "SignInWithEmailButton")
         page.wait_for_timeout(2000)
-    if _visible(page, A("email")) and _sign_in(page, email, pw, host):
+    if _visible(page, A("email")) and _sign_in(page, email, pw, account):
         _remember(account)
         return None
     shot("auth-3-signin-after-create")
@@ -566,7 +570,7 @@ def _authenticate(page, host, tenant, account, back_to_form, shot):
     if _visible(page, A("SignInWithEmailButton")):
         _click(page, "SignInWithEmailButton")
         page.wait_for_timeout(2000)
-    if not _signed_in(page) and not _sign_in(page, email, pw, host):
+    if not _signed_in(page) and not _sign_in(page, email, pw, account):
         shot("auth-5-signin-after-verify")
         return f"sign-in after verification failed: {' '.join(_errors(page))[:200]}"
     _remember(account)

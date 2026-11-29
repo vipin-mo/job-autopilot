@@ -64,6 +64,24 @@ def test_other_page_raises(url):
         workday._require_host(FakePage(url), HOST)
 
 
+SITE = "https://wd3.myworkdaysite.com/en-US/recruiting/acme/Careers/job/X/apply/applyManually"
+SITE_ACCOUNT = "wd3.myworkdaysite.com/acme"
+
+
+def test_shared_host_same_company_passes():
+    workday._require_host(FakePage(SITE), SITE_ACCOUNT)
+
+
+@pytest.mark.parametrize("url", [
+    "https://wd3.myworkdaysite.com/en-US/recruiting/other/Careers/login",   # another company, same host
+    "https://wd3.myworkdaysite.com/en-US/login",                             # no company in the path
+    "https://wd5.myworkdaysite.com/en-US/recruiting/acme/Careers/login",     # another shared host
+])
+def test_shared_host_other_company_raises(url):
+    with pytest.raises(workday.WrongHost):
+        workday._require_host(FakePage(url), SITE_ACCOUNT)
+
+
 @pytest.mark.parametrize("fn", [workday._sign_in, workday._create])
 def test_sign_in_and_create_type_nothing_on_the_wrong_host(fn):
     page = FakePage(f"https://{HOST}.evil.example/login")
