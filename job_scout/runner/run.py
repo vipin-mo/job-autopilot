@@ -25,7 +25,20 @@ NEEDS_SPONSOR = str(config.paths.profile()["work_auth"].get("needs_sponsorship",
 
 AUTO_APPLY = [sys.executable, str(config.ROOT / "job_scout" / "auto_apply.py")]
 INFLIGHT = config.RUNS_DIR / "inflight.json"
-SESSION = config.RUNS_DIR / "session.json"
+# Saved sign-in cookies (Playwright storage_state) for RUNNER_NO_PASSWORD
+# passes: a credential, so it lives in secrets/, not next to the run artifacts.
+SESSION = config.paths.SECRETS_DIR / "browser_session.json"
+OLD_SESSION = config.RUNS_DIR / "session.json"   # where earlier versions kept it
+
+
+def move_old_session():
+    """Move a session saved by an earlier version from runs/ to secrets/."""
+    if OLD_SESSION.exists():
+        SESSION.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if SESSION.exists():
+            OLD_SESSION.unlink()
+        else:
+            OLD_SESSION.replace(SESSION)
 NEEDS_YOU = config.paths.DATA_DIR / "needs_you.md"
 
 
@@ -303,6 +316,7 @@ def main():
     run_dir.mkdir(parents=True)
     print(f"{len(supported)} job(s) to run, {len(manual)} need you; artifacts in {run_dir}")
 
+    move_old_session()
     no_pw = config.get("RUNNER_NO_PASSWORD") == "1"
     with sync_playwright() as pw:
         if no_pw and SESSION.exists():  # reuse a saved sign-in; never type the password
@@ -335,7 +349,7 @@ def main():
             finally:
                 page.close()
         try:  # persist the authenticated session so a no-password pass can reuse it
-            config.RUNS_DIR.mkdir(parents=True, exist_ok=True)
+            SESSION.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             ctx.storage_state(path=str(SESSION))
         except Exception:
             pass
