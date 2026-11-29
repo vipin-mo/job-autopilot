@@ -157,8 +157,9 @@ Jobs on sites without a form adapter are listed in `data/needs_you.md`.
   `ATS_EMAIL` is the address the old account uses. To avoid that, either
   reset each old account's password to `ATS_PASSWORD` ("Forgot password" on
   that company's Workday site), or set `WORKDAY_PW_<TENANT>=<its password>`.
-  Note: `--dry-run` still signs in (and can create an account) on Workday;
-  it only stops before the final Submit.
+  `--dry-run` still signs in to an existing Workday account (to reach the
+  form) but never creates an account or resets a password, and stops
+  before the final Submit.
 - **Gmail:** lets the runner read emailed security codes (Greenhouse
   "confirm you're human" codes) and Workday verification links. It only
   searches and reads; nothing is marked read, moved, deleted or sent. It

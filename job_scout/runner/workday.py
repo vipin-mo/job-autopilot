@@ -475,20 +475,22 @@ def _reset_password(page, host, tenant, account, email, pw, back_to_form, shot):
     return f"auto-reset: password changed but sign-in still failed ({' '.join(_errors(page))[:120]})"
 
 
-def authenticate(page, url, back_to_form, shot=lambda tag: None):
+def authenticate(page, url, back_to_form, shot=lambda tag: None, dry=False):
     """Sign in for the Workday job at `url`. Returns None when signed in, else
     a reason string (-> blocked). shot(tag) screenshots each stage (password
-    inputs render masked)."""
+    inputs render masked). dry=True (--dry-run) still signs in to an existing
+    account, the only way to reach the form, but never creates an account or
+    resets a password."""
     host, tenant = ats_hosts.hostname(url), ats_hosts.workday_tenant(url)
     if not tenant:
         return f"can't tell the Workday company from this link: {url[:120]}"
     try:
-        return _authenticate(page, host, tenant, ats_hosts.workday_account(url), back_to_form, shot)
+        return _authenticate(page, host, tenant, ats_hosts.workday_account(url), back_to_form, shot, dry)
     except WrongHost as e:
         return str(e)
 
 
-def _authenticate(page, host, tenant, account, back_to_form, shot):
+def _authenticate(page, host, tenant, account, back_to_form, shot, dry=False):
     email, pw = config.get("ATS_EMAIL"), config.workday_password(tenant)
     pw_key = config.workday_pw_key(tenant)
     per_tenant = bool(config.get(pw_key))
@@ -518,6 +520,8 @@ def _authenticate(page, host, tenant, account, back_to_form, shot):
     # ATS_PASSWORD via "Forgot password" + the Gmail reset link; else report.
     existing = per_tenant or _had_account(tenant)
     if existing and config.get("RUNNER_AUTO_RESET_PASSWORD") == "1" :
+        if dry:
+            return f"dry-run: would reset the {tenant} Workday password to ATS_PASSWORD (not done in a dry run)"
         rr = _reset_password(page, host, tenant, account, email, pw, back_to_form, shot)
         if rr is None:
             _remember(account)
@@ -531,6 +535,8 @@ def _authenticate(page, host, tenant, account, back_to_form, shot):
                 f"{pw_key} in .env, reset it to ATS_PASSWORD, or enable "
                 f"RUNNER_AUTO_RESET_PASSWORD. ({err[:80]})")
 
+    if dry:
+        return f"dry-run: would create a {tenant} Workday account for ATS_EMAIL (not done in a dry run)"
     since = time.time()
     _create(page, email, pw, account)
     shot("auth-2-created")
@@ -607,7 +613,7 @@ def apply(page, job, dry, record, shot, inflight, dump=lambda tag, data: None):
         return record(job["url"], "blocked", f"not a Workday host: {host}", dry)
     if open_apply(page, job["url"]) == "closed":
         return record(job["url"], "blocked", "posting closed", dry)
-    why = authenticate(page, job["url"], lambda: open_apply(page, job["url"]), shot)
+    why = authenticate(page, job["url"], lambda: open_apply(page, job["url"]), shot, dry=dry)
     if why in (NO_CREDS, NO_LOGIN):  # not the job's fault: leave it approved
         print(f"  left pending: {why}")
         return "needs-creds"

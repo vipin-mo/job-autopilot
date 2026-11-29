@@ -31,6 +31,9 @@ class FakeLocator:
     def click(self, **_):
         pass
 
+    def all_inner_texts(self):
+        return []
+
     def fill(self, value):
         self.page.fills.append((self.sel, value))
 
@@ -114,3 +117,33 @@ def test_playwright_errors_do_not_contain_the_typed_value(chromium_page):
     with pytest.raises(Exception) as e:
         chromium_page.locator('[data-automation-id="password"]').fill("SECRET-PW", timeout=300)
     assert "SECRET-PW" not in str(e.value)
+
+
+@pytest.fixture
+def failed_sign_in(monkeypatch):
+    """A sign-in attempt that fails on the right host, so the flow moves on to
+    reset / account creation."""
+    monkeypatch.setenv("ATS_EMAIL", "me@example.com")
+    monkeypatch.setenv("ATS_PASSWORD", "SECRET-PW")
+    monkeypatch.setattr(workday, "_signed_in", lambda p: False)
+    monkeypatch.setattr(workday, "_sign_in", lambda *a: False)
+    monkeypatch.setattr(workday.form, "captcha_visible", lambda p: False)
+    monkeypatch.setattr(workday, "_accounts", lambda: {})
+
+    def must_not(*a, **k):
+        raise AssertionError("dry run created an account or reset a password")
+    monkeypatch.setattr(workday, "_create", must_not)
+    monkeypatch.setattr(workday, "_reset_password", must_not)
+
+
+def test_dry_run_never_creates_an_account(failed_sign_in, monkeypatch):
+    monkeypatch.setattr(workday, "_had_account", lambda tenant: False)
+    why = workday.authenticate(FakePage(JOB), JOB, back_to_form=lambda: None, dry=True)
+    assert why.startswith("dry-run: would create a acme Workday account")
+
+
+def test_dry_run_never_resets_a_password(failed_sign_in, monkeypatch):
+    monkeypatch.setattr(workday, "_had_account", lambda tenant: True)
+    monkeypatch.setenv("RUNNER_AUTO_RESET_PASSWORD", "1")
+    why = workday.authenticate(FakePage(JOB), JOB, back_to_form=lambda: None, dry=True)
+    assert why.startswith("dry-run: would reset the acme Workday password")
