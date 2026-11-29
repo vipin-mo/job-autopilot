@@ -46,8 +46,29 @@ class Lever(Adapter):
         return _path_with(url, "/apply")
 
 
+GREENHOUSE_JOB = re.compile(r"^/([\w-]+)/jobs/(\d+)$")
+
+
 class Greenhouse(Adapter):
+    """Boards on a custom careers domain redirect /<token>/jobs/<id> to the
+    company's own site, which has no form we can fill; the embed form for the
+    same job stays on Greenhouse, so fall back to it."""
     name = "greenhouse"
+
+    def open_form(self, page, url):
+        super().open_form(page, url)
+        embed = self.embed_url(url)
+        if ats_hosts.ats_for(page.url) != "greenhouse" and embed:
+            super().open_form(page, embed)
+
+    @staticmethod
+    def embed_url(url):
+        """https://job-boards.greenhouse.io/embed/job_app?for=<token>&token=<id>
+        for a Greenhouse posting URL, else None."""
+        m = GREENHOUSE_JOB.match(urlsplit(url).path.rstrip("/"))
+        if ats_hosts.ats_for(url) != "greenhouse" or not m:
+            return None
+        return f"https://job-boards.greenhouse.io/embed/job_app?for={m.group(1)}&token={m.group(2)}"
 
 
 class Rippling(Adapter):

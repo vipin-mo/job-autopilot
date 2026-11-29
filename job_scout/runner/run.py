@@ -112,6 +112,14 @@ def _enter_emailed_code(page, since):
     return None
 
 
+def left_ats(page, ad):
+    """Reason to stop if the form page isn't on the job's ATS (a redirect
+    took it elsewhere), else None: answers are only ever typed on the ATS."""
+    if ats_hosts.ats_for(page.url) != ad.name:
+        return f"form page left {ad.name}: now on {ats_hosts.hostname(page.url) or page.url[:80]}"
+    return None
+
+
 def apply_one(page, job, run_dir, dry):
     ad = adapters.for_url(job["url"])
     def shot(tag):
@@ -147,6 +155,9 @@ def apply_one(page, job, run_dir, dry):
         return workday.apply(page, job, dry, record, shot, inflight, dump)
 
     ad.open_form(page, job["url"])
+    why = left_ats(page, ad)
+    if why:
+        return record(job["url"], "blocked", why, dry)
     if form.captcha_visible(page):
         return record(job["url"], "blocked", "captcha on load", dry)
 
@@ -183,6 +194,9 @@ def apply_one(page, job, run_dir, dry):
         qs = "; ".join(n["question"][:120] for n in needs[:5])
         return record(job["url"], "blocked", f"needs you: {qs}", dry)
 
+    why = left_ats(page, ad)
+    if why:
+        return record(job["url"], "blocked", why, dry)
     unfilled = form.fill_all(page, fields, answers)
     if unfilled:
         shot("prefill")
