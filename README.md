@@ -105,15 +105,19 @@ bash deploy/setup.sh            # venv, Playwright Chromium, .env, profile/ from
 ## Running unattended
 
 ```bash
-deploy/run_once.sh                                # one pass: discover, then apply
-nohup setsid deploy/run_loop.sh >/dev/null 2>&1 & # a pass every RUNNER_LOOP_HOURS (default 2)
-kill -- -"$(cat runs/loop.pid)"                   # stop the loop
+deploy/run_once.sh                          # one pass: discover, then apply
+nohup deploy/run_loop.sh >/dev/null 2>&1 &  # a pass every RUNNER_LOOP_HOURS (default 2)
+kill "$(cat runs/loop.pid)"                 # stop the loop (and a pass in progress)
 ```
 
-The loop never types a password. It reuses the saved browser session.
-Schedule `deploy/run_once.sh` from cron (see `deploy/crontab.txt`) for a
-daily pass that can sign in to Workday. Passes share a lock, so they never
-overlap. Log: `runs/run.log`.
+These work on macOS and Linux. The loop never types a password. It reuses
+the saved browser session. Schedule `deploy/run_once.sh` from cron (see
+`deploy/crontab.txt`) for a daily pass that can sign in to Workday. Discover
+and run each take a lock (`runs/apply.lock`), so passes never overlap: a
+second one logs "skipping". Log: `runs/run.log`.
+
+On a Mac, cron only fires while the machine is awake, so a sleeping laptop
+skips that day's pass.
 
 By default, jobs that pass screening still wait for your approval
 (`RUNNER_AUTO_APPROVE_DISCOVERED=0`). Set it to `1` to let discovery approve
