@@ -24,6 +24,33 @@ ATS_DOMAINS = {
 LOOKALIKE = re.compile(r"myworkday|ashbyhq|greenhouse|(?:^|[.-])lever\.co|rippling|workable|smartrecruiters", re.I)
 
 
+# A hostname is ASCII letters, digits, hyphens and dots only. Anything else
+# can parse one way here and another way in Chrome. Example:
+# https://evil.example\.jobs.ashbyhq.com/ has host "evil.example\.jobs.ashbyhq.com"
+# for Python (which would call it Ashby) but "evil.example" for the browser,
+# which reads "\" as "/". The same goes for %-escapes, Unicode look-alike
+# letters and full-width dots, so all of them are refused.
+_HOST_OK = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*")
+
+
+def _netloc_problem(s):
+    """Why the host part of a split URL can't be trusted, or None."""
+    if "@" in s.netloc:
+        return "credentials in the URL"
+    if "\\" in s.netloc:
+        return "backslash in the host"
+    try:
+        s.port
+    except ValueError:
+        return "invalid port"
+    host = (s.hostname or "").rstrip(".")
+    if not host:
+        return "no host"
+    if not _HOST_OK.fullmatch(host):
+        return f"invalid characters in host {host!r}"
+    return None
+
+
 def hostname(url):
     """Lower-case host of a URL, without port, credentials or trailing dot."""
     try:
@@ -42,7 +69,7 @@ def ats_for(url):
         s = urlsplit(url or "")
     except ValueError:
         return None
-    if s.scheme != "https" or "@" in s.netloc:
+    if s.scheme != "https" or _netloc_problem(s):
         return None
     host = hostname(url)
     for name, domains in ATS_DOMAINS.items():
@@ -85,11 +112,14 @@ def suspicious(url):
         return "unparseable URL"
     if s.scheme != "https":
         return f"not https ({s.scheme or 'no scheme'})"
-    if "@" in s.netloc:
-        return "credentials in the URL"
+    problem = _netloc_problem(s)
+    if problem:
+        return problem
     host = hostname(url)
-    if not host:
-        return "no host"
     if LOOKALIKE.search(host) and not ats_for(url):
         return f"lookalike ATS host {host}"
+    if any(label.startswith("xn--") for label in host.split(".")):
+        # internationalised (punycode) name: the usual way to spell a real
+        # brand with look-alike letters; employer job links don't use them
+        return f"punycode host {host}"
     return None

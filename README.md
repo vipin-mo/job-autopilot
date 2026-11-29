@@ -119,6 +119,13 @@ By default, jobs that pass screening still wait for your approval
 (`RUNNER_AUTO_APPROVE_DISCOVERED=0`). Set it to `1` to let discovery approve
 them, up to `JOB_DAILY_CAP` submissions per day.
 
+## Tests
+
+```bash
+.venv/bin/pip install -r requirements-dev.txt
+.venv/bin/python -m pytest tests      # never reads .env or profile/
+```
+
 ## Queue commands
 
 ```bash
@@ -138,6 +145,16 @@ Jobs on sites without a form adapter are listed in `data/needs_you.md`.
   (`acme.wd5.myworkdayjobs.com` → `WORKDAY_PW_ACME`), or for
   `myworkdaysite.com` links the part after `/recruiting/`
   (`wd1.myworkdaysite.com/recruiting/wf/...` → `WORKDAY_PW_WF`).
+  **Accounts you already have:** after a failed sign-in the runner checks
+  Gmail for past mail from `<tenant>@myworkday.com` to decide whether an
+  account exists. A code-only inbox (see Gmail below) has no old mail, so it
+  will try to create the account instead. Workday refuses ("already
+  exists") and the job is blocked, so no second account is made as long as
+  `ATS_EMAIL` is the address the old account uses. To avoid that, either
+  reset each old account's password to `ATS_PASSWORD` ("Forgot password" on
+  that company's Workday site), or set `WORKDAY_PW_<TENANT>=<its password>`.
+  Note: `--dry-run` still signs in (and can create an account) on Workday;
+  it only stops before the final Submit.
 - **Gmail:** lets the runner read emailed security codes (Greenhouse
   "confirm you're human" codes) and Workday verification links. It only
   searches and reads; nothing is marked read, moved, deleted or sent. It

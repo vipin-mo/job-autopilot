@@ -1,0 +1,98 @@
+"""workday._require_host: Workday credentials are typed only on https and
+exactly the job's own Workday host; anything else blocks the job."""
+import pytest
+
+from job_scout.runner import workday
+
+HOST = "acme.wd5.myworkdayjobs.com"
+JOB = f"https://{HOST}/en-US/External/job/X_R1"
+
+
+class FakeLocator:
+    def __init__(self, page, sel):
+        self.page, self.sel = page, sel
+
+    @property
+    def first(self):
+        return self
+
+    def is_visible(self):
+        return False
+
+    def wait_for(self, **_):
+        pass
+
+    def count(self):
+        return 0
+
+    def locator(self, sel):
+        return FakeLocator(self.page, sel)
+
+    def click(self, **_):
+        pass
+
+    def fill(self, value):
+        self.page.fills.append((self.sel, value))
+
+
+class FakePage:
+    def __init__(self, url):
+        self.url, self.fills = url, []
+
+    def locator(self, sel):
+        return FakeLocator(self, sel)
+
+    def wait_for_timeout(self, _ms):
+        pass
+
+
+def test_same_host_passes():
+    workday._require_host(FakePage(JOB), HOST)
+    workday._require_host(FakePage(f"https://{HOST}:443/en-US/External/login"), HOST)
+
+
+@pytest.mark.parametrize("url", [
+    f"http://{HOST}/en-US/External/login",                      # http
+    "https://other.wd5.myworkdayjobs.com/en-US/External/login",  # another tenant
+    f"https://{HOST}.evil.example/login",                         # lookalike
+    "https://evil.example/login",
+    "https://accounts.google.com/signin",                         # SSO-style redirect
+    "about:blank",
+])
+def test_other_page_raises(url):
+    with pytest.raises(workday.WrongHost):
+        workday._require_host(FakePage(url), HOST)
+
+
+@pytest.mark.parametrize("fn", [workday._sign_in, workday._create])
+def test_sign_in_and_create_type_nothing_on_the_wrong_host(fn):
+    page = FakePage(f"https://{HOST}.evil.example/login")
+    with pytest.raises(workday.WrongHost):
+        fn(page, "me@example.com", "SECRET-PW", HOST)
+    assert page.fills == []
+
+
+def test_authenticate_turns_wrong_host_into_a_blocked_reason(monkeypatch):
+    monkeypatch.setenv("ATS_EMAIL", "me@example.com")
+    monkeypatch.setenv("ATS_PASSWORD", "SECRET-PW")
+    page = FakePage(f"https://{HOST}.evil.example/login")
+    monkeypatch.setattr(workday, "_signed_in", lambda p: False)
+    monkeypatch.setattr(workday.form, "captcha_visible", lambda p: False)
+    why = workday.authenticate(page, JOB, back_to_form=lambda: None)
+    assert why.startswith("refused to type Workday credentials")
+    assert "SECRET-PW" not in why and page.fills == []
+
+
+def test_authenticate_blocks_a_myworkdaysite_link_without_a_tenant():
+    why = workday.authenticate(FakePage("https://wd3.myworkdaysite.com/en-US/"),
+                               "https://wd3.myworkdaysite.com/en-US/", back_to_form=lambda: None)
+    assert "can't tell the Workday company" in why
+
+
+def test_playwright_errors_do_not_contain_the_typed_value(chromium_page):
+    """A failed fill's error text is written to the apply log (run.py records
+    str(e)[:300]) and runs/*-error.txt, so it must not echo the password."""
+    chromium_page.set_content("<p>no password field here</p>")
+    with pytest.raises(Exception) as e:
+        chromium_page.locator('[data-automation-id="password"]').fill("SECRET-PW", timeout=300)
+    assert "SECRET-PW" not in str(e.value)
