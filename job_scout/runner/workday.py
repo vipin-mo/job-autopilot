@@ -18,7 +18,8 @@ import ats_hosts  # noqa: E402 — on sys.path via config
 
 NO_CREDS = "Workday sign-in needed and ATS_EMAIL/ATS_PASSWORD are not set in .env"
 NO_LOGIN = "no live Workday session (RUNNER_NO_PASSWORD on) — do one normal sign-in pass to refresh it"
-ACCOUNTS = config.RUNS_DIR / "workday_accounts.json"  # host -> {"created": date}; no secrets
+# account (ats_hosts.workday_account: host, or host/tenant) -> {"created": date}; no secrets
+ACCOUNTS = config.RUNS_DIR / "workday_accounts.json"
 A = lambda aid: f'[data-automation-id="{aid}"]'  # noqa: E731
 # Gmail's default search already skips Spam and Trash; say so explicitly, since
 # a forged "from:acme@myworkday.com" mail lands in Spam.
@@ -70,9 +71,9 @@ def _accounts():
     return json.loads(ACCOUNTS.read_text()) if ACCOUNTS.exists() else {}
 
 
-def _remember(host):
+def _remember(account):
     acc = _accounts()
-    acc.setdefault(host, {"created": time.strftime("%Y-%m-%d")})
+    acc.setdefault(account, {"created": time.strftime("%Y-%m-%d")})
     ACCOUNTS.write_text(json.dumps(acc, indent=1))
 
 
@@ -90,11 +91,11 @@ def _wait_ready(page, timeout=25000):
     page.wait_for_timeout(1500)
 
 
-def _had_account(host):
+def _had_account(tenant):
     """Past email from this tenant's Workday (e.g. acme@myworkday.com) means
     an account already exists for ATS_EMAIL."""
     try:
-        return gmail.count(f"from:{host.split('.')[0]}@myworkday.com {NOT_SPAM}") > 0
+        return gmail.count(f"from:{tenant}@myworkday.com {NOT_SPAM}") > 0
     except Exception:  # no token / API error: fall back to trying account creation
         return False
 
@@ -406,11 +407,10 @@ def in_history_sections(page, fields):
         [ids, list(HISTORY_SECTIONS)]))
 
 
-def _reset_password(page, host, email, pw, back_to_form, shot):
+def _reset_password(page, host, tenant, email, pw, back_to_form, shot):
     """Forgot-password -> Gmail reset link -> set password to ATS_PASSWORD ->
     sign in. Returns None on success, else a reason string. Opt-in (the caller
     checks RUNNER_AUTO_RESET_PASSWORD); this actually changes the account password."""
-    tenant = host.split(".")[0]
     if not _visible(page, A("forgotPasswordLink")):
         back_to_form()
         if _visible(page, A("SignInWithEmailButton")):
@@ -471,19 +471,23 @@ def _reset_password(page, host, email, pw, back_to_form, shot):
     return f"auto-reset: password changed but sign-in still failed ({' '.join(_errors(page))[:120]})"
 
 
-def authenticate(page, host, back_to_form, shot=lambda tag: None):
-    """Returns None when signed in, else a reason string (-> blocked).
-    shot(tag) screenshots each stage (password inputs render masked)."""
+def authenticate(page, url, back_to_form, shot=lambda tag: None):
+    """Sign in for the Workday job at `url`. Returns None when signed in, else
+    a reason string (-> blocked). shot(tag) screenshots each stage (password
+    inputs render masked)."""
+    host, tenant = ats_hosts.hostname(url), ats_hosts.workday_tenant(url)
+    if not tenant:
+        return f"can't tell the Workday company from this link: {url[:120]}"
     try:
-        return _authenticate(page, host, back_to_form, shot)
+        return _authenticate(page, host, tenant, ats_hosts.workday_account(url), back_to_form, shot)
     except WrongHost as e:
         return str(e)
 
 
-def _authenticate(page, host, back_to_form, shot):
-    email, pw = config.get("ATS_EMAIL"), config.workday_password(host)
-    tenant = host.split(".")[0]
-    per_tenant = bool(config.get(f"WORKDAY_PW_{tenant.upper().replace('-', '_')}"))
+def _authenticate(page, host, tenant, account, back_to_form, shot):
+    email, pw = config.get("ATS_EMAIL"), config.workday_password(tenant)
+    pw_key = config.workday_pw_key(tenant)
+    per_tenant = bool(config.get(pw_key))
     if _signed_in(page):
         return None
     # No-password mode (used when iterating on the flow): never type the
@@ -499,28 +503,28 @@ def _authenticate(page, host, back_to_form, shot):
     if form.captcha_visible(page):
         return "captcha on Workday sign-in"
     if _sign_in(page, email, pw, host):
-        _remember(host)
+        _remember(account)
         return None
     shot("auth-1-signin")
     err = " ".join(_errors(page))[:200]
-    if host in _accounts():
+    if account in _accounts():
         return f"Workday sign-in failed on an account the runner set up: {err}"
     # Sign-in failed on an existing account (we have past emails or a per-tenant
     # password that didn't work). With auto-reset enabled, reset the password to
     # ATS_PASSWORD via "Forgot password" + the Gmail reset link; else report.
-    existing = per_tenant or _had_account(host)
+    existing = per_tenant or _had_account(tenant)
     if existing and config.get("RUNNER_AUTO_RESET_PASSWORD") == "1" :
-        rr = _reset_password(page, host, email, pw, back_to_form, shot)
+        rr = _reset_password(page, host, tenant, email, pw, back_to_form, shot)
         if rr is None:
-            _remember(host)
+            _remember(account)
             return None
         return rr
     if per_tenant:
-        return (f"sign-in failed for existing {tenant} account with WORKDAY_PW_{tenant.upper()} "
+        return (f"sign-in failed for existing {tenant} account with {pw_key} "
                 f"— wrong password or account locked; fix it and unblock. ({err[:80]})")
     if existing:
-        return (f"existing {tenant} Workday account (past emails found) — set WORKDAY_PW_"
-                f"{tenant.upper()} in .env, reset it to ATS_PASSWORD, or enable "
+        return (f"existing {tenant} Workday account (past emails found) — set "
+                f"{pw_key} in .env, reset it to ATS_PASSWORD, or enable "
                 f"RUNNER_AUTO_RESET_PASSWORD. ({err[:80]})")
 
     since = time.time()
@@ -535,7 +539,7 @@ def _authenticate(page, host, back_to_form, shot):
     if errs:
         return f"Workday account creation failed: {errs[:200]}"
     if _signed_in(page):
-        _remember(host)
+        _remember(account)
         return None
 
     # Some tenants just need a sign-in after creating; others email a link first.
@@ -544,7 +548,7 @@ def _authenticate(page, host, back_to_form, shot):
         _click(page, "SignInWithEmailButton")
         page.wait_for_timeout(2000)
     if _visible(page, A("email")) and _sign_in(page, email, pw, host):
-        _remember(host)
+        _remember(account)
         return None
     shot("auth-3-signin-after-create")
     try:
@@ -565,7 +569,7 @@ def _authenticate(page, host, back_to_form, shot):
     if not _signed_in(page) and not _sign_in(page, email, pw, host):
         shot("auth-5-signin-after-verify")
         return f"sign-in after verification failed: {' '.join(_errors(page))[:200]}"
-    _remember(host)
+    _remember(account)
     return None
 
 
@@ -599,7 +603,7 @@ def apply(page, job, dry, record, shot, inflight, dump=lambda tag, data: None):
         return record(job["url"], "blocked", f"not a Workday host: {host}", dry)
     if open_apply(page, job["url"]) == "closed":
         return record(job["url"], "blocked", "posting closed", dry)
-    why = authenticate(page, host, lambda: open_apply(page, job["url"]), shot)
+    why = authenticate(page, job["url"], lambda: open_apply(page, job["url"]), shot)
     if why in (NO_CREDS, NO_LOGIN):  # not the job's fault: leave it approved
         print(f"  left pending: {why}")
         return "needs-creds"
