@@ -81,15 +81,34 @@ def gate(e):
 
 
 def recover_inflight(dry):
-    """A crash after clicking submit must never lead to a second submit."""
+    """A crash after clicking submit must never lead to a second submit: the
+    job is recorded "unverified" (never retried on its own). The marker is
+    only removed once that's recorded, and never by a dry run."""
     if not INFLIGHT.exists():
         return
+    if dry:
+        print(f"  [dry-run] {INFLIGHT} holds a job submitted by a crashed run; a real run records it")
+        return
+    left = []
     for url in json.loads(INFLIGHT.read_text()):
         try:
             record(url, "unverified", "runner stopped right after clicking submit; check email", dry)
-        except subprocess.CalledProcessError:
-            pass
+        except subprocess.CalledProcessError as e:
+            if "already recorded as submitted" not in (e.stderr or ""):
+                left.append(url)
+    if left:
+        sys.exit(f"could not record the job(s) a crashed run had just submitted: {left}. "
+                 f"Record them with auto_apply.py record, then delete {INFLIGHT}.")
     INFLIGHT.unlink()
+
+
+def after_submit(url, status, note, dry):
+    """Record a post-submit outcome, then clear the in-flight marker. In that
+    order: if recording fails, the marker survives, so the next run records
+    the job as unverified instead of applying to it again."""
+    out = record(url, status, note, dry)
+    INFLIGHT.unlink(missing_ok=True)
+    return out
 
 
 CODE_MAIL_QUERY = ('(subject:"security code" OR subject:"verification" OR subject:"verify" '
@@ -215,12 +234,10 @@ def apply_one(page, job, run_dir, dry):
     page.wait_for_timeout(6000)
     if form.confirmed(page):
         after = shot("confirmation")
-        INFLIGHT.unlink()
-        return record(job["url"], "submitted", f"confirmation seen; screenshot {after}", dry)
+        return after_submit(job["url"], "submitted", f"confirmation seen; screenshot {after}", dry)
     if form.captcha_visible(page):
-        INFLIGHT.unlink()
         shot("captcha")
-        return record(job["url"], "blocked", "captcha after submit (not solved; finish by hand)", dry)
+        return after_submit(job["url"], "blocked", "captcha after submit (not solved; finish by hand)", dry)
     if form.SECURITY_CODE_RX.search(form.page_text(page, 60000)):
         # emailed one-time code: read it from your inbox (Gmail App
         # Password or OAuth token, optional) and enter it. CAPTCHAs are never solved.
@@ -230,24 +247,22 @@ def apply_one(page, job, run_dir, dry):
             page.wait_for_timeout(6000)
             if form.confirmed(page):
                 after = shot("confirmation")
-                INFLIGHT.unlink(missing_ok=True)
-                return record(job["url"], "submitted", f"emailed code entered; confirmation seen; screenshot {after}", dry)
+                return after_submit(job["url"], "submitted",
+                                    f"emailed code entered; confirmation seen; screenshot {after}", dry)
             if form.captcha_visible(page):
-                INFLIGHT.unlink(missing_ok=True)
                 shot("captcha")
-                return record(job["url"], "blocked", "captcha after security code (not solved; finish by hand)", dry)
+                return after_submit(job["url"], "blocked",
+                                    "captcha after security code (not solved; finish by hand)", dry)
             why = "code entered but no confirmation seen"
         after = shot("after-code")
-        INFLIGHT.unlink(missing_ok=True)
         status = "unverified" if why.startswith("code entered") else "blocked"
-        return record(job["url"], status, f"emailed security code: {why}; screenshot {after}", dry)
+        return after_submit(job["url"], status, f"emailed security code: {why}; screenshot {after}", dry)
     errs = form.validation_errors(page)
     after = shot("after-submit")
-    INFLIGHT.unlink()
     still_on_form = ad.submit_button(page).is_visible()
     if errs and still_on_form:  # the ATS rejected the form client-side: nothing was filed
-        return record(job["url"], "failed", "validation errors: " + " | ".join(errs), dry)
-    return record(job["url"], "unverified", f"no confirmation seen; screenshot {after}", dry)
+        return after_submit(job["url"], "failed", "validation errors: " + " | ".join(errs), dry)
+    return after_submit(job["url"], "unverified", f"no confirmation seen; screenshot {after}", dry)
 
 
 def main():
@@ -313,8 +328,8 @@ def main():
             except Exception as e:  # noqa: BLE001
                 (run_dir / f"{job['slug']}-error.txt").write_text(traceback.format_exc())
                 if INFLIGHT.exists():
-                    INFLIGHT.unlink()
-                    record(job["url"], "unverified", f"error after submit click: {type(e).__name__}", args.dry_run)
+                    after_submit(job["url"], "unverified", f"error after submit click: {type(e).__name__}",
+                                 args.dry_run)
                 else:
                     record(job["url"], "failed", f"runner error: {type(e).__name__}: {str(e)[:300]}", args.dry_run)
             finally:
@@ -336,4 +351,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    with config.run_lock():
+        main()

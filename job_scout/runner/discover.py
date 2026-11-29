@@ -124,4 +124,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    with config.run_lock():
+        main()

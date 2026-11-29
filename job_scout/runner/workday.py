@@ -697,11 +697,19 @@ def apply(page, job, dry, record, shot, inflight, dump=lambda tag, data: None):
     page.wait_for_timeout(8000)
     if form.confirmed(page) or re.search(r"application submitted|congratulations", form.page_text(page), re.I):
         after = shot("confirmation")
-        inflight(False)
-        return record(job["url"], "submitted", f"Workday confirmation seen; screenshot {after}", dry)
+        return _after_submit(record, inflight, job["url"], "submitted",
+                             f"Workday confirmation seen; screenshot {after}", dry)
     after = shot("after-submit")
-    inflight(False)
     errs = _errors(page)
     if errs and _visible(page, A("pageFooterNextButton")):
-        return record(job["url"], "failed", "Workday rejected submit: " + " | ".join(errs)[:400], dry)
-    return record(job["url"], "unverified", f"no confirmation seen; screenshot {after}", dry)
+        return _after_submit(record, inflight, job["url"], "failed",
+                             "Workday rejected submit: " + " | ".join(errs)[:400], dry)
+    return _after_submit(record, inflight, job["url"], "unverified",
+                         f"no confirmation seen; screenshot {after}", dry)
+
+
+def _after_submit(record, inflight, url, status, note, dry):
+    """Record first, then clear the in-flight marker (see run.after_submit)."""
+    out = record(url, status, note, dry)
+    inflight(False)
+    return out

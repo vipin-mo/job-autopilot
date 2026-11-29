@@ -4,6 +4,8 @@ Secrets (passwords, tokens) are read here and handed only to the code that
 types them into a page; they are never logged, written to run artifacts,
 or passed to the answer model.
 """
+import contextlib
+import fcntl
 import os
 import sys
 from pathlib import Path
@@ -61,6 +63,22 @@ def workday_password(tenant):
     One password per account: the runner only ever tries this one, so it can't
     lock the account out."""
     return get(workday_pw_key(tenant)) or get("ATS_PASSWORD")
+
+
+@contextlib.contextmanager
+def run_lock():
+    """One discover/run process at a time: two runs applying from the same
+    work list could submit the same job twice. A second process prints a
+    note and exits 0. Python's fcntl lock works on macOS and Linux, unlike
+    the flock(1) command; the OS drops it if the process dies."""
+    RUNS_DIR.mkdir(parents=True, exist_ok=True)
+    with open(RUNS_DIR / "apply.lock", "w") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print(f"another job-autopilot run holds {RUNS_DIR / 'apply.lock'}; skipping")
+            raise SystemExit(0)
+        yield
 
 
 RESUME = paths.resume_pdf()
