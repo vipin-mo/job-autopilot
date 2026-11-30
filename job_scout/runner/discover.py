@@ -59,7 +59,7 @@ MAX_SCREEN = int(config.get("RUNNER_DISCOVER_MAX", "60"))
 MIN_SCORE = int(config.get("RUNNER_MIN_SCORE", "40"))
 AUTO_APPROVE = config.get("RUNNER_AUTO_APPROVE_DISCOVERED", "0") == "1"
 MANUAL_MAX = int(config.get("MANUAL_ONLY_SCREEN_MAX", "15"))
-MAX_LOAD_FAILS = 3
+MAX_LOAD_FAILS = int(config.get("RUNNER_MAX_LOAD_FAILS", "3"))
 
 
 class LoadFailures:

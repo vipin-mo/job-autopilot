@@ -23,15 +23,22 @@ Stdlib only.
 """
 import concurrent.futures
 import json
+import os
 import urllib.error
 import urllib.request
 from datetime import date
 
 import ats_hosts
+import paths
 from paths import DATA_DIR, search_config
 
+# SHORT_LINK_MAX_FAILS from .env (only that key; the shell's environment wins)
+for _k, _v in paths.read_env_file().items():
+    if _k == "SHORT_LINK_MAX_FAILS":
+        os.environ.setdefault(_k, _v)
+
 STORE = DATA_DIR / "short_links.json"
-MAX_FAILS = 3
+MAX_FAILS = int(os.environ.get("SHORT_LINK_MAX_FAILS", "3"))
 MAX_REDIRECTS = 5
 UA = {"User-Agent": "Mozilla/5.0 (job-autopilot personal script)"}
 

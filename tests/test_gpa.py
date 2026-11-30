@@ -5,7 +5,7 @@ from job_scout.runner import answerer, answers_table as t, workday
 
 NeedsHuman = t.NeedsHuman
 MASTERS = {"school": "Example State", "degree": "Master of Science", "gpa": "3.6", "gpa_scale": "4.0"}
-BACHELORS = {"school": "Sample Institute", "degree": "Bachelor of Engineering", "gpa": "8.1", "gpa_scale": "10"}
+BACHELORS = {"school": "Sample College", "degree": "Bachelor of Science", "gpa": "3.4", "gpa_scale": "4.0"}
 
 
 def F(label, required=True, kind="text", options=None, id_="g"):
@@ -35,21 +35,22 @@ def test_example_profile_required_and_optional():
     assert t.resolve(f, [f]) == "3.7" and t.resolve(o, [o]) == ""
 
 
-def test_undergrad_10_point_needs_a_10_point_form(two_degrees):
+def test_undergrad_gpa_only_on_its_own_scale(two_degrees):
     f = F("Undergraduate GPA")
-    assert isinstance(t.resolve(f, [f]), NeedsHuman)
-    f = F("Bachelor's GPA (out of 10)")
-    assert t.resolve(f, [f]) == "8.1"
+    assert t.resolve(f, [f]) == "3.4"
     f = F("Undergraduate GPA (4.0 scale)")
-    assert isinstance(t.resolve(f, [f]), NeedsHuman)       # never converted
+    assert t.resolve(f, [f]) == "3.4"
+    for label in ("Bachelor's GPA (out of 5)", "Undergraduate GPA (100-point scale)"):
+        f = F(label)
+        assert isinstance(t.resolve(f, [f]), NeedsHuman)   # never converted
 
 
 def test_undergrad_with_separate_scale_field(two_degrees):
     gpa, scale = F("Undergraduate GPA", id_="g"), F("GPA scale", required=False, id_="s")
-    assert t.resolve(gpa, [gpa, scale]) == "8.1"
-    assert t.resolve(scale, [gpa, scale]) == "10"          # filled because the GPA is
-    scale_sel = F("GPA scale", kind="select", options=["4.0", "5.0"], id_="s")
-    assert isinstance(t.resolve(gpa, [gpa, scale_sel]), NeedsHuman)   # can't state a 10-point scale
+    assert t.resolve(gpa, [gpa, scale]) == "3.4"
+    assert t.resolve(scale, [gpa, scale]) == "4.0"         # filled because the GPA is
+    scale_sel = F("GPA scale", kind="select", options=["5.0", "10"], id_="s")
+    assert isinstance(t.resolve(scale_sel, [gpa, scale_sel]), NeedsHuman)   # no 4.0 option to pick
 
 
 def test_scale_questions_come_from_the_table(two_degrees):
@@ -78,9 +79,10 @@ def test_needs_human_never_goes_to_the_model(two_degrees, monkeypatch):
     def no_model(*a):
         raise AssertionError("GPA question was sent to the model")
     monkeypatch.setattr(answerer, "_ask_field", no_model)
-    req, optional = F("Undergraduate GPA", id_="r"), F("Undergraduate GPA", required=False, id_="o")
+    req = F("Undergraduate GPA (out of 5)", id_="r")
+    optional = F("Undergraduate GPA (out of 5)", required=False, id_="o")
     answers, needs = answerer.answer([req, optional], "posting", "Acme", "Engineer")
-    assert answers == {} and [n["id"] for n in needs] == ["r"] and "10-point" in needs[0]["why"]
+    assert answers == {} and [n["id"] for n in needs] == ["r"] and "5-point" in needs[0]["why"]
 
 
 # --- Workday education panel ------------------------------------------------------
@@ -108,8 +110,10 @@ def test_workday_gpa_only_when_required(chromium_page):
     assert workday._fill_gpa(page.locator("#p-none"), MASTERS) is None
 
 
-def test_workday_never_types_a_10_point_gpa(chromium_page):
+def test_workday_never_types_a_gpa_on_another_scale(chromium_page):
+    # Workday's GPA box has no scale: only a 4-point GPA goes in, never converted
     page = chromium_page
     page.set_content(PANEL)
-    problem = workday._fill_gpa(page.locator("#p-req"), BACHELORS)
-    assert "10-point" in problem and page.locator("#e1--gradeAverage").input_value() != "8.1"
+    other = {**BACHELORS, "gpa": "4.5", "gpa_scale": "5.0"}
+    problem = workday._fill_gpa(page.locator("#p-req"), other)
+    assert "5.0-point" in problem and page.locator("#e1--gradeAverage").input_value() != "4.5"

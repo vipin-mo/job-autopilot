@@ -340,9 +340,13 @@ flags: `approve --top` skips them, but you can still approve by number.
 | `MANUAL_ONLY_SCREEN_MAX` | `15` | Manual-only postings fit-scored per pass (listed in `data/manual_only.md`, never applied to) |
 | `MAX_POSTING_AGE_DAYS` | `30` | Drop tracker/Jobright postings older than this (undated ones are kept) |
 | `MAX_POSTING_AGE_DAYS_BOARDS` | `60` | Same for your own Greenhouse/Ashby/Lever boards |
+| `RUNNER_MAX_LOAD_FAILS` | `3` | Runs a posting's page may fail to load before it goes to `data/needs_you.md` |
+| `SHORT_LINK_MAX_FAILS` | `3` | Runs a tracker short link may fail to resolve before it goes to `data/needs_you.md` |
 | `RUNNER_AUTO_APPROVE_DISCOVERED` | `0` | `1` = approve what passes screening automatically (never a job with a gating flag) |
 | `SPONSOR_POLICY` | `balanced` | `strict`: skip no-record and `deny` companies; `balanced`: skip `deny`, flag no-record ones `no_h1b_history`; `off`: info only |
 | `SPONSOR_STRONG_USCIS` / `SPONSOR_STRONG_LCA` | `5` / `10` | `strong` needs both, in the same latest-2-FY window: this many USCIS initial approvals and tech LCAs |
+| `SPONSOR_FUZZY_MIN` | `0.92` | Lowest name-similarity ratio a fuzzy company match accepts |
+| `SPONSOR_DECLINE_RATIO` | `0.5` | `h1b_declining` when the last full FY has fewer tech LCAs than this share of the FY before |
 | `RUNNER_HEADLESS` | `1` | `0` shows the browser |
 | `GMAIL_ADDRESS` / `GMAIL_APP_PASSWORD` | — | Gmail via App Password (see above) |
 | `JOB_PROFILE_DIR` / `JOB_DATA_DIR` | `profile/` / `data/` | Move your profile or state elsewhere |

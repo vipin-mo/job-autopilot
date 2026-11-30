@@ -230,3 +230,21 @@ def test_auto_approve_holds_gating_flags(capsys):
     assert "not auto-approved (defense_maybe)" in capsys.readouterr().out
     for flag in GATING_FLAGS:   # every gating flag holds a job
         assert discover.auto_approve([dict(J(5, "https://jobs.lever.co/globex/5"), red_flags=[flag])], {})
+
+
+def test_limits_come_from_env(monkeypatch):
+    import importlib
+    from sponsors import lookup as L
+    assert (short_links.MAX_FAILS, L.FUZZY_MIN, L.DECLINE_RATIO) == (3, 0.92, 0.5)   # defaults unchanged
+    monkeypatch.setenv("SHORT_LINK_MAX_FAILS", "5")
+    monkeypatch.setenv("SPONSOR_FUZZY_MIN", "0.95")
+    monkeypatch.setenv("SPONSOR_DECLINE_RATIO", "0.4")
+    try:
+        importlib.reload(short_links)
+        importlib.reload(L)
+        assert (short_links.MAX_FAILS, L.FUZZY_MIN, L.DECLINE_RATIO) == (5, 0.95, 0.4)
+    finally:
+        monkeypatch.undo()
+        importlib.reload(short_links)
+        importlib.reload(L)
+    assert discover.MAX_LOAD_FAILS == int(discover.config.get("RUNNER_MAX_LOAD_FAILS", "3"))

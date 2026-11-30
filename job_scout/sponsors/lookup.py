@@ -10,7 +10,7 @@ Matching, in order (first hit wins):
   fein_group      another name filed under the same FEIN (or a DBA name)      0.97
   brand           the name is exactly ONE employer's key minus trailing generic
                   words ("Globex" = "Globex Technologies"); 4+ letters      0.95
-  fuzzy           difflib ratio >= 0.92, same first word, and the name has at
+  fuzzy           difflib ratio >= SPONSOR_FUZZY_MIN (0.92), same first word, and the name has at
                   least 2 words and 8 letters (a lone "ai" or "labs" never
                   fuzzy-matches)                                     the ratio
 Tiers (thresholds in .env):
@@ -30,7 +30,8 @@ filings at all shows "empty" 0.0.
 SPONSOR_POLICY: strict (skip not_found and deny) | balanced (skip deny, flag
 not_found as no_h1b_history) | off (info only).
 Trend flag h1b_declining (info only): the latest full DOL fiscal year has
-under half the tech LCAs of the one before, which had at least 10.
+under SPONSOR_DECLINE_RATIO (0.5) of the tech LCAs of the one before, which
+had at least 10.
 
 Stdlib only.
 """
@@ -51,7 +52,8 @@ from company_key import load_aliases, normalize, pin_aliases, split_dba  # noqa:
 
 # Settings from .env, read the way fetch_jobs.py does: only these keys, the
 # shell's environment wins, and nothing secret enters this process.
-SETTINGS = ("SPONSOR_POLICY", "SPONSOR_STRONG_USCIS", "SPONSOR_STRONG_LCA")
+SETTINGS = ("SPONSOR_POLICY", "SPONSOR_STRONG_USCIS", "SPONSOR_STRONG_LCA", "SPONSOR_FUZZY_MIN",
+            "SPONSOR_DECLINE_RATIO")
 for _k, _v in paths.read_env_file().items():
     if _k in SETTINGS:
         os.environ.setdefault(_k, _v)
@@ -61,7 +63,7 @@ OVERRIDES_FILE = "sponsor_overrides.json"
 TIERS = ("strong", "some", "not_found")  # screening order; "deny" never gets screened
 POLICIES = ("strict", "balanced", "off")
 FLAG = "no_h1b_history"
-FUZZY_MIN = 0.92
+FUZZY_MIN = float(os.environ.get("SPONSOR_FUZZY_MIN", "0.92"))
 # Trailing words a filing name often adds to the brand: "Globex" files as
 # "Globex Technologies, Inc." or "Globex USA". Only these are stripped for
 # the brand match; anything else ("Globex Health") is a different name.
@@ -70,7 +72,8 @@ GENERIC_TAIL = {"technologies", "technology", "tech", "systems", "labs", "lab", 
                 "financial", "services", "service", "semiconductor", "ai", "company", "enterprise",
                 "enterprises", "solutions", "business", "global", "worldwide", "inc"}
 BRAND_MIN_LETTERS = 4
-DECLINE_FLAG, DECLINE_RATIO, DECLINE_MIN = "h1b_declining", 0.5, 10
+DECLINE_FLAG, DECLINE_MIN = "h1b_declining", 10
+DECLINE_RATIO = float(os.environ.get("SPONSOR_DECLINE_RATIO", "0.5"))
 # Lowercase entries of the system word list = common English words (proper
 # nouns are capitalized there). Used to warn about one-word company names
 # like "Lantern" or "Harbor" whose match is not exact.
