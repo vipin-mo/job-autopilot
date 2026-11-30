@@ -17,6 +17,8 @@ approval.
   unblock URL                      make a blocked/unverified/failed job eligible again (resets retries)
   sponsor COMPANY [--json]         H-1B sponsor lookup: tier, evidence, legal names, top titles and
                                    cities in the filings, your jobs' boards, near misses
+  sponsor-confirm COMPANY          the same report, then "Is this the right company? [y/N]"; y pins
+                                   the name to the matched employer in profile/company_aliases.json
   everify COMPANY yes|no|unknown   record what you found at e-verify.gov (shown in review)
 
 "Numbers" are positions in the current `review` output.  Stdlib only.
@@ -35,7 +37,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "job_scout"))
 import ats_hosts  # noqa: E402
 from apply_tracking import norm_url, record_applied  # noqa: E402
-from company_key import company_key  # noqa: E402
+from company_key import aliases_path, company_key  # noqa: E402
 from paths import DATA_DIR, resume_pdf  # noqa: E402
 from sponsors import lookup as sponsors  # noqa: E402
 
@@ -122,6 +124,8 @@ def sponsor_label(j):
         h1b = sponsors.short(r)
     if sponsors.unconfirmed(r):
         h1b += f" {sponsors.UNCONFIRMED} ({r['matched_name']})"
+    if r.get("merged"):
+        h1b += f" {sponsors.merged_label(r)}"
     return h1b + ("" if r["everify"] == "yes" else f' E-Verify:{"no" if r["everify"] == "no" else "?"}')
 
 
@@ -322,8 +326,13 @@ def cmd_sponsor(args):
     print(f"  evidence   {r['evidence']}")
     if r["flags"]:
         print(f"  flags      {', '.join(r['flags'])}")
-    if r["common_word"] and r["confidence"] < 1.0 and r["match"]:
-        print("  WARNING    one common English word and not an exact match: check the names below")
+    if sponsors.unconfirmed(r):
+        print(f"  {sponsors.UNCONFIRMED}: one common English word with no alias; check the names below, "
+              f"then: auto_apply.py sponsor-confirm {name}")
+    if r["merged"]:
+        print(f"  {sponsors.merged_label(r).split(' (')[0]}: this match adds up different employers")
+        for e in r["merged"]:
+            print(f"    - {'; '.join(e['names'][:4])}  ({e['fein_count']} FEIN(s))")
     if db is not None and r["records"]:
         legal = [n for k in r["records"] for n in db.records[k].get("names", [])]
         print(f"  legal names ({len(r['records'])} record(s), {t.get('fein_count', 0)} FEIN(s)): {'; '.join(legal[:8])}"
@@ -340,6 +349,34 @@ def cmd_sponsor(args):
     if r.get("near_misses"):
         print("  near misses " + "; ".join(f"{m['names'][0] if m['names'] else m['key']} ({m['ratio']})"
                                          for m in r["near_misses"]))
+
+
+def cmd_sponsor_confirm(args):
+    """Show the match, then pin it as an alias if you say it's the right company."""
+    name = " ".join(args.company)
+    r = sponsors.lookup(name)
+    db = sponsors.load_db()
+    if db is None or not r["pin"]:
+        sys.exit(f"nothing to confirm: {name!r} has no H-1B match ({r['evidence']})")
+    print(f"Matched legal names for {name!r} ({len(r['records'])} record(s)):")
+    for k in r["records"]:
+        rec = db.records[k]
+        print(f"  - {'; '.join(rec.get('names', [])[:6]) or k}  ({rec.get('fein_count', len(rec.get('fein') or []))} FEIN(s))")
+    if r["merged"]:
+        print(f"  {sponsors.merged_label(r).split(' (')[0]}: confirming keeps only the main one, "
+              f"{db.records[max(r['records'], key=lambda k: db.records[k].get('lca_total', 0))]['names'][0]}")
+    print()
+    cmd_sponsor(argparse.Namespace(company=args.company, json=False))
+    print()
+    try:
+        answer = input("Is this the right company? [y/N] ").strip().lower()
+    except EOFError:
+        answer = ""
+    if answer not in ("y", "yes"):
+        print("not changed")
+        return
+    variant, canonical = sponsors.confirm(r)
+    print(f"alias saved: {variant!r} -> {canonical!r} in {aliases_path()}")
 
 
 def cmd_everify(args):
@@ -372,6 +409,9 @@ def main():
     sp.add_argument("company", nargs="+")
     sp.add_argument("--json", action="store_true", help="the full lookup result")
     sp.set_defaults(fn=cmd_sponsor)
+    sc = sub.add_parser("sponsor-confirm")
+    sc.add_argument("company", nargs="+")
+    sc.set_defaults(fn=cmd_sponsor_confirm)
     ev = sub.add_parser("everify")
     ev.add_argument("company")
     ev.add_argument("value", choices=sponsors.EVERIFY_VALUES)
