@@ -174,6 +174,7 @@ DATA = {
     "globex": rec(["Globex, Inc.", "Globex Web Services LLC"], tech=3),
     "globex holdings": rec(["Globex Holdings"], uscis={"2026": 2}),
     "openthing": rec(["OpenThing Inc"], uscis={"2026": 5}),
+    "both signals": rec(["Both Signals Inc"], tech=10, uscis={"2026": 3, "2025": 2}),
     "initech technologies": rec(["Initech Technologies, Inc."], tech=1),
     "vandelay industries": rec(["Vandelay Industries"], uscis={"2024": 40}),
     "hooli labs": rec(["Hooli Labs"], tech=1),
@@ -235,23 +236,26 @@ def test_fuzzy_needs_two_words_same_first_word_and_high_ratio(db):
 def test_tier_thresholds(db, monkeypatch):
     monkeypatch.delenv("SPONSOR_STRONG_USCIS", raising=False)
     monkeypatch.delenv("SPONSOR_STRONG_LCA", raising=False)
-    assert look(db, "Acme AI")["tier"] == "strong"            # 12 tech LCAs >= 10
-    assert look(db, "OpenThing")["tier"] == "strong"          # 5 initial approvals in FY26/25
+    assert look(db, "Both Signals")["tier"] == "strong"       # 5 approvals in FY26/25 AND 10 tech LCAs
+    assert look(db, "Acme AI")["tier"] == "some"              # 12 tech LCAs, but no USCIS approvals
+    assert look(db, "OpenThing")["tier"] == "some"            # 5 approvals, but no tech LCAs
     assert look(db, "Globex")["tier"] == "some"               # 3 tech LCAs
     assert look(db, "Globex Holdings")["tier"] == "some"      # 2 approvals
     assert look(db, "Vandelay Industries")["tier"] == "some"  # 40 approvals, but only in FY24
     assert look(db, "Hooli")["tier"] == "not_found"           # LCAs, none in tech
     assert look(db, "Hooli")["totals"]["lca_total"] == 4
     monkeypatch.setenv("SPONSOR_STRONG_USCIS", "6")
-    monkeypatch.setenv("SPONSOR_STRONG_LCA", "13")
-    assert look(db, "OpenThing")["tier"] == "some"
-    assert look(db, "Acme AI")["tier"] == "some"
+    assert look(db, "Both Signals")["tier"] == "some"
+    monkeypatch.setenv("SPONSOR_STRONG_USCIS", "5")
+    monkeypatch.setenv("SPONSOR_STRONG_LCA", "11")
+    assert look(db, "Both Signals")["tier"] == "some"
 
 
 def test_evidence_and_short_label(db):
     r = look(db, "Acme AI")
     assert r["evidence"] == "USCIS init FY26=0 FY25=0, tech LCA=12"   # old build: no trend, no wage data
-    assert L.short(r) == "H1B:strong (USCIS init FY26=0 FY25=0, tech LCA=12)"
+    assert L.short(r) == "H1B:some (USCIS init FY26=0 FY25=0, tech LCA=12)"
+    assert L.match_label(r) == "match:exact 1.00" and L.match_label(look(db, "Nobody Here")) == "match:none"
     assert L.short(look(db, "Nobody Here")) == "H1B:not_found"
 
 
@@ -367,7 +371,7 @@ def test_sponsor_check_tags_flags_and_skips(db):
     kept, skipped, results = discover.sponsor_check(jobs, "balanced", fake)
     assert [j["url"][-1] for j in kept] == ["1", "2", "3"]
     assert [(j["url"][-1], why) for j, why in skipped] == [("4", "H1B:deny (SPONSOR_POLICY=balanced)")]
-    assert kept[0]["sponsor_tier"] == "strong" and kept[0]["sponsor_match"]["how"] == "exact"
+    assert kept[0]["sponsor_tier"] == "some" and kept[0]["sponsor_match"]["how"] == "exact"
     assert kept[1]["red_flags"] == ["no_h1b_history"] and kept[1]["sponsor_tier"] == "not_found"
     assert "no_h1b_history" not in kept[0]["red_flags"]
     assert len(calls) == 4 and len(results) == 4      # one lookup per distinct company name
@@ -387,7 +391,7 @@ def test_screen_order_tier_first():
 def test_sponsor_check_adds_declining_flag():
     db = L.DB(json.loads(json.dumps(TREND)), aliases={})
     kept, _, _ = discover.sponsor_check([_job(1, "Falling")], "balanced", lambda c: L.lookup(c, db=db, overrides=NO_OV))
-    assert kept[0]["red_flags"] == ["h1b_declining"] and kept[0]["sponsor_tier"] == "strong"
+    assert kept[0]["red_flags"] == ["h1b_declining"] and kept[0]["sponsor_tier"] == "some"
 
 
 @pytest.mark.parametrize("url,want", [
@@ -472,7 +476,7 @@ def test_exact_one_word_match_to_unrelated_filer_warns_until_confirmed(review_db
     company_key._file_aliases.cache_clear()
     try:
         r = L.lookup("Kite", db=review_db, overrides=NO_OV)
-        assert (r["match"], r["confidence"]) == ("exact", 1.0)
+        assert (r["match"], r["confidence"]) == ("exact_common", 0.90)   # same name, maybe not the same company
         assert "⚠ match unconfirmed (Kite LLC)" in _line("Kite")
 
         answers = iter(["n"])
@@ -663,3 +667,142 @@ def test_all_unconfirmed_with_nothing_to_do(confirm_env, capsys):
     assert "Nothing to confirm" in capsys.readouterr().out
     with pytest.raises(SystemExit, match="--all-unconfirmed"):
         auto_apply.cmd_sponsor_confirm(argparse.Namespace(company=[], all_unconfirmed=False))
+
+
+# ---------------------------------------------------------------- review fixes: bad names, FEIN groups, levels
+
+def test_title_level():
+    tl = build_db.title_level
+    assert [tl(t) for t in ("Software Engineer I", "Associate Software Engineer", "New Grad SWE",
+                            "Junior Developer", "Software Engineer 1")] == ["entry"] * 5
+    assert [tl(t) for t in ("Senior Software Engineer", "Staff Engineer", "Engineering Manager",
+                            "Software Engineer III", "Backend L4", "Senior Member of Technical Staff")] == ["senior"] * 6
+    assert [tl(t) for t in ("Software Engineer II", "Member of Technical Staff", "Member of Design Staff",
+                            "Software Engineer", "Data Scientist, II")] == ["unmarked"] * 5
+
+
+def test_shares_base():
+    assert build_db.shares_base("globex web services", "globex holdings")
+    assert build_db.shares_base("initech", "initech labs us")
+    assert build_db.shares_base("hooli services", "services")          # only generic words: can't tell
+    assert build_db.shares_base("pied piper", "piedpiper")             # spacing
+    assert not build_db.shares_base("chewbacca", "vandelay energy")
+    assert not build_db.shares_base("globex", "initech")
+
+
+def test_builder_fein_groups_bad_names_and_levels(tmp_path):
+    rows = [
+        # Globex: its own FEIN, plus one filing by "Vandelay Energy" under Globex's FEIN (a filing error)
+        ["C-1", "Certified", 46200, "H-1B", "15-1252.00", "Globex, Inc.", "459910", "11-1111111", "I",
+         "Software Engineer I", "Springfield", "IL"],
+        ["C-2", "Certified", 46200, "H-1B", "15-1252.00", "Globex, Inc.", "", "11-1111111", "II",
+         "Senior Software Engineer", "Springfield", "IL"],
+        ["C-3", "Certified", 46200, "H-1B", "15-1244.00", "VANDELAY ENERGY, INC.", "", "11-1111111", "II",
+         "IT Asset Analyst", "Orlando", "FL"],
+        ["C-4", "Certified", 46200, "H-1B", "17-2071.00", "Vandelay Energy, Inc.", "", "55-5555555", "III",
+         "Electrical Engineer", "Orlando", "FL"],
+        ["C-5", "Certified", 46200, "H-1B", "17-2071.00", "Vandelay Energy Inc", "", "55-5555555", "III",
+         "Electrical Engineer", "Houston", "TX"],
+        # Initech: a second legal name under its FEIN that has no group of its own (rename / error)
+        ["C-6", "Certified", 46200, "H-1B", "15-1252.00", "Initech LLC", "Initech Cloud", "22-2222222", "II",
+         "Member of Technical Staff", "Austin", "TX"],
+        ["C-7", "Certified", 46200, "H-1B", "15-1252.00", "Initech LLC", "", "22-2222222", "I",
+         "Software Engineer II", "Austin", "TX"],
+        ["C-8", "Certified", 46200, "H-1B", "15-1252.00", "Tribex Robotics, Inc", "", "22-2222222", "I",
+         "Software Engineer", "Austin", "TX"],
+        # Hooli d.b.a. a different-looking trade name: linked by the filing, not flagged
+        ["C-9", "Certified", 46200, "H-1B", "15-1252.00", "Hooli Holdings, Inc.", "Nucleus", "33-3333333", "I",
+         "Software Engineer", "Palo Alto", "CA"],
+        # a FEIN typed into the employer name field
+        ["C-10", "Certified", 46200, "H-1B", "15-1252.00", "44-4444444", "", "44-4444444", "I",
+         "Software Engineer", "Austin", "TX"],
+    ]
+    make_xlsx(tmp_path / "lca.xlsx", [DOL_HEADER] + rows)
+    write_uscis(tmp_path / "u.csv", [[1, 2026, "STATE UNIVERSITY OF SPRINGFIELD", "9999", "61 - Educational Services", 2, 0, 0],
+                                     [2, 2026, "GLOBEX INC", "1111", "54 - Professional", 1, 0, 0],
+                                     [3, 2026, "77", "1234", "54 - Professional", 1, 0, 0]])
+    db, fails = build_db.build([tmp_path / "lca.xlsx"], [tmp_path / "u.csv"])
+    g, v, i, h = db["globex"], db["vandelay energy"], db["initech"], db["hooli holdings"]
+    assert "459910" not in g["names"] and "VANDELAY ENERGY, INC." not in g["names"]
+    assert (g["lca_total"], g["lca_tech"]) == (2, 2)                       # the misfiled filing moved out
+    assert (v["lca_total"], v["lca_tech"], v["fein"]) == (3, 1, ["555555555"])
+    assert db["_meta"]["rows"]["_fein_groups"]["moved_to_their_own_employer"] == 1
+    assert i["mixed_names"] == ["Tribex Robotics, Inc"] and i["lca_tech"] == 3
+    assert h["mixed_names"] == [] and "Nucleus" in h["names"]
+    assert (g["lca_tech_wage1"], g["lca_tech_wage2"]) == (1, 1)
+    assert g["tech_titles"] == {"entry": 1, "senior": 1, "unmarked": 0}
+    assert i["tech_titles"] == {"entry": 0, "senior": 0, "unmarked": 3}   # MTS and "II" are unmarked
+    assert db["state university of springfield"]["naics"] == ["61"] and g["naics"] == ["54"]
+    reasons = {r for (_, r) in fails.count}
+    assert "employer name has no letters" in reasons and "44 4444444" not in db
+    assert "77" not in db                                                  # USCIS name with no letters
+    assert db["_meta"]["rows"]["lca.xlsx"]["dba_without_letters"] == 1
+
+
+# ---------------------------------------------------------------- match certainty, empty records, cap-exempt
+
+CERT = {
+    "_meta": {"uscis_fys": [2026, 2025], "wage_level_rows": 5},
+    "kite": dict(rec(["Kite LLC"], tech=12, uscis={"2026": 6}, fein=["1"]),
+                 lca_tech_wage1=2, lca_tech_wage2=3, tech_titles={"entry": 1, "senior": 8, "unmarked": 3}),
+    "harbor": dict(rec(["HARBOR INC"], tech=0, total=0)),                       # USCIS-only, nothing filed
+    "globex": dict(rec(["Globex, Inc."], tech=2, fein=["2"]), mixed_names=["Tribex Robotics, Inc"]),
+    "springfield university": dict(rec(["Springfield University"], tech=1, fein=["3"])),
+    "vandelay": dict(rec(["Vandelay LLC"], tech=1, fein=["4"]), naics=["61"]),
+}
+
+
+@pytest.fixture
+def cert_db(monkeypatch, tmp_path):
+    words = tmp_path / "words"
+    words.write_text("kite\nharbor\n")
+    monkeypatch.setattr(L, "WORDS_FILE", words)
+    L._common_words.cache_clear()
+    yield L.DB(json.loads(json.dumps(CERT)), aliases={})
+    L._common_words.cache_clear()
+
+
+def test_exact_common_word_is_not_certain(cert_db):
+    r = look(cert_db, "Kite")
+    assert (r["match"], r["confidence"]) == ("exact_common", 0.90)
+    assert L.match_label(r) == "match:exact_common 0.90"
+    assert r["tier"] == "strong"                       # who it is and how much they sponsor stay apart
+    db = L.DB(json.loads(json.dumps(CERT)), aliases={"kite": "kite"})   # after sponsor-confirm
+    assert (look(db, "Kite")["match"], look(db, "Kite")["confidence"]) == ("alias", 1.0)
+    assert look(cert_db, "Kite LLC")["match"] == "exact_common"         # suffix stripped: still one word
+
+
+def test_empty_record_is_not_a_match(cert_db):
+    r = look(cert_db, "Harbor")
+    assert (r["match"], r["confidence"], r["tier"]) == ("empty", 0.0, "not_found")
+    assert r["evidence"] == "name on file (HARBOR INC), no H-1B filings"
+    assert r["pin"] is None and not L.unconfirmed(r, aliases={})
+    assert L.gate(r, "balanced") == "flag"
+
+
+def test_evidence_splits_wage_levels_and_title_levels(cert_db):
+    assert look(cert_db, "Kite")["evidence"] == (
+        "USCIS init FY26=6 FY25=0, tech LCA=12, wage I=2 II=3, titles entry=1 senior=8 unmarked=3")
+
+
+def test_mixed_fein_names_warn_until_aliased(cert_db):
+    r = look(cert_db, "Globex")
+    assert L.mixed_label(r) == "⚠ FEIN names differ (Globex, Inc. vs Tribex Robotics, Inc)"
+    db = L.DB(json.loads(json.dumps(CERT)), aliases={"globex": "globex"})
+    assert look(db, "Globex")["mixed_names"] == []
+
+
+def test_cap_exempt_maybe(cert_db):
+    assert look(cert_db, "Springfield University")["cap_exempt_maybe"]     # name pattern
+    assert look(cert_db, "Vandelay")["cap_exempt_maybe"]                   # USCIS sector 61
+    assert not look(cert_db, "Globex")["cap_exempt_maybe"]
+    ov = {**NO_OV, "cap_exempt_maybe": ["Globex Inc"]}                      # your override list
+    assert look(cert_db, "Globex", ov)["cap_exempt_maybe"]
+
+
+def test_review_line_shows_match_and_tier_separately(cert_db, monkeypatch):
+    monkeypatch.setattr(L, "load_db", lambda path=None: cert_db)
+    line = _line("Kite")
+    assert "match:exact_common 0.90 | H1B:strong (" in line and "⚠ match unconfirmed (Kite LLC)" in line
+    assert "⚠ FEIN names differ" in _line("Globex")
+    assert "cap_exempt_maybe: ask the employer" in _line("Springfield University")

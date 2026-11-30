@@ -178,9 +178,9 @@ companies by `SPONSOR_POLICY` and screens the strongest sponsors first.
 
 **Tiers** (thresholds in `.env`):
 - `strong`: at least `SPONSOR_STRONG_USCIS` USCIS initial approvals in the
-  latest 2 fiscal years, or at least `SPONSOR_STRONG_LCA` certified tech
-  LCAs (SOC 15-*).
-- `some`: at least one of either.
+  latest 2 fiscal years **and** at least `SPONSOR_STRONG_LCA` certified tech
+  LCAs (SOC 15-*). Both signals are needed.
+- `some`: at least one initial approval or one tech LCA.
 - `not_found`: no confident match. That means **no evidence**, not proof the
   company doesn't sponsor. New startups land here; add them to `allow`.
 
@@ -200,6 +200,16 @@ Add aliases (`"variant": "canonical"`) in `profile/company_aliases.json`;
 the manual-only check uses them too. Force a tier in
 `profile/sponsor_overrides.json`: `{"allow": [...], "deny": [...], "everify": {...}}`.
 
+The tier (how much they sponsor) and the match (how sure we are who this
+is) are separate: review lines read `match:exact 1.00 | H1B:strong (...)`.
+A one-word common-English name matched exactly shows `exact_common 0.90`
+until you confirm it ("Lantern Co." and "Lantern Corporation" both reduce
+to `lantern`). A name on file with no filings at all shows `empty 0.00`.
+Evidence ends with `wage I=.. II=..` (DOL prevailing-wage levels) and
+`titles entry=.. senior=.. unmarked=..` from the tech LCA titles. A title
+counts as entry only if it says I, 1, Associate, New Grad, Junior or
+similar; "II" and titles with no level are unmarked.
+
 `h1b_declining` (info only) means the latest full DOL fiscal year has under
 half the tech LCAs of the year before, which had at least 10. The evidence
 then reads e.g. `tech LCA FY25=120 FY26=40 ↓`. Evidence also shows
@@ -213,6 +223,17 @@ Two warnings in `review` and `sponsor NAME`:
   match can still be an unrelated filer with the same name.
 - `⚠ merged N employers`: the match adds up filings from 2+ FEINs whose
   names differ beyond legal suffixes and d.b.a. text.
+- `⚠ FEIN names differ`: under the employer's FEIN there is also a legal
+  name that shares no main word with it (a rename, or a filing error). A
+  name that is another FEIN's main name is treated as a filing under the
+  wrong FEIN, and those filings move to that employer at build time.
+  Names with no letters (an industry code typed into the trade-name
+  field) are dropped.
+
+`cap_exempt_maybe` (info only): a university, nonprofit research
+organization or lab, going by the name or USCIS industry sector 61, or
+listed in `sponsor_overrides.json` `"cap_exempt_maybe"`. Such employers may
+not need the H-1B lottery. Only the employer can confirm.
 
 Aliases suppress both. `sponsor-confirm NAME` lists the matched legal
 names, shows the report, asks "Is this the right company? [y/N]", and on
@@ -230,6 +251,14 @@ python3 job_scout/auto_apply.py sponsor-confirm --all-unconfirmed   # every flag
 python3 job_scout/auto_apply.py sponsor Globex --json # the full lookup result
 python3 job_scout/auto_apply.py everify Globex yes    # after checking e-verify.gov/e-verify-employer-search
 ```
+
+**Before screening**, discover also resolves tracker short links
+(`search.json` `"short_link_hosts"`) to the real job URL with one HTTP
+request each (no browser). A link that won't resolve is retried on the next
+run; after 3 runs it goes to `data/needs_you.md`. If you need sponsorship,
+it skips defense / clearance jobs: companies in `"defense_companies"`, or
+titles that mention a clearance, government or defense work. Those are
+listed in `data/defense.md`.
 
 `review` shows `H1B:<tier> (evidence)` on each line, plus `E-Verify:?` until
 you record `yes` (STEM OPT extensions need an E-Verify employer).
@@ -302,7 +331,7 @@ flags: `approve --top` skips them, but you can still approve by number.
 | `MAX_POSTING_AGE_DAYS_BOARDS` | `60` | Same for your own Greenhouse/Ashby/Lever boards |
 | `RUNNER_AUTO_APPROVE_DISCOVERED` | `0` | `1` = approve what passes screening automatically |
 | `SPONSOR_POLICY` | `balanced` | `strict`: skip no-record and `deny` companies; `balanced`: skip `deny`, flag no-record ones `no_h1b_history`; `off`: info only |
-| `SPONSOR_STRONG_USCIS` / `SPONSOR_STRONG_LCA` | `5` / `10` | Thresholds for the `strong` sponsor tier |
+| `SPONSOR_STRONG_USCIS` / `SPONSOR_STRONG_LCA` | `5` / `10` | `strong` needs both: this many USCIS initial approvals (latest 2 FYs) and tech LCAs |
 | `RUNNER_HEADLESS` | `1` | `0` shows the browser |
 | `GMAIL_ADDRESS` / `GMAIL_APP_PASSWORD` | — | Gmail via App Password (see above) |
 | `JOB_PROFILE_DIR` / `JOB_DATA_DIR` | `profile/` / `data/` | Move your profile or state elsewhere |
@@ -314,6 +343,8 @@ job_scout/fetch_jobs.py      listing sources + filters
 job_scout/manual_only.py     companies you apply to by hand -> data/manual_only.md
 job_scout/company_key.py     one key per company name (+ profile/company_aliases.json)
 job_scout/sponsors/          H-1B records -> data/sponsors.json (build_db.py), lookup.py
+job_scout/short_links.py     tracker short links -> real job URLs (data/short_links.json)
+job_scout/defense.py         defense / clearance jobs skipped -> data/defense.md
 job_scout/auto_apply.py      approval queue / apply log CLI
 job_scout/runner/discover.py screen new postings -> queue
 job_scout/runner/run.py      apply to approved jobs (Greenhouse/Ashby/Lever)

@@ -20,6 +20,11 @@
    Screening order: sponsor tier (strong, some, not_found), then newest
    posting, then your hand-picked boards before trackers. A posting whose page fails to load 3 times (across
    runs) is listed in data/needs_you.md and marked seen.
+   Also before screening: tracker short links (search.json
+   "short_link_hosts") are resolved to the real job URL (short_links.py;
+   unresolvable after 3 runs -> needs_you.md), and, if you need
+   sponsorship, defense / clearance jobs are skipped and listed in
+   data/defense.md (defense.py).
 4. Jobs at manual_only_companies never enter the queue: fetch_jobs.py lists
    them in data/manual_only.md, and up to MANUAL_ONLY_SCREEN_MAX unscreened
    ones per run get a fit score and one-line evidence there (not saved with
@@ -38,9 +43,11 @@ from .run import NEEDS_SPONSOR, gate
 
 sys.path.insert(0, str(config.ROOT / "job_scout"))
 import auto_apply  # noqa: E402
+import defense  # noqa: E402
 import manual_only  # noqa: E402
 import needs_you  # noqa: E402
 import seen_store  # noqa: E402
+import short_links  # noqa: E402
 from sponsors import lookup as sponsors  # noqa: E402
 from apply_tracking import norm_url  # noqa: E402
 from match_key import key as match_key  # noqa: E402
@@ -217,6 +224,51 @@ def screen_manual_only(page, store, n, failures):
     return done
 
 
+def resolve_short_links(todo, known, screened, links, follow=None):
+    """Replace tracker short links in `todo` with the real job URL (see
+    short_links.py). Returns (todo, counts). Jobs whose link won't resolve
+    wait for the next run; after short_links.MAX_FAILS runs they are marked
+    seen (listed in needs_you.md). A resolved job already in the queue, or
+    twice in this batch, is marked seen instead of screened again."""
+    short = [j for j in todo if short_links.is_short(j["url"])]
+    if not short:
+        return todo, {"resolved": 0, "retry": 0, "gave_up": 0}
+    resolved, retry, lost = short_links.resolve_jobs(short, links, follow=follow)
+    out, taken = [], set(known)
+    for j in todo:
+        if j in retry:
+            continue
+        if j in lost:
+            screened.append(j)
+            print(f"gave up {j['company']} — {j['title']}: short link won't resolve "
+                  f"({j['short_link_error']}) -> needs_you.md")
+            continue
+        nu = norm_url(j["url"])
+        if nu in taken:  # same job as one already queued or in this batch
+            screened.append(j)
+            continue
+        taken.add(nu)
+        out.append(j)
+    for j in retry:
+        print(f"retry {j['company']} — {j['title']}: short link not resolved ({j['short_link_error']})")
+    return out, {"resolved": len(resolved), "retry": len(retry), "gave_up": len(lost)}
+
+
+def short_link_section(links):
+    lines = [f"- [ ] {u}  ({e.get('reason')}; {e['fails']} tries, last {e.get('last_try')})"
+             for u, e in sorted(links.items()) if not e.get("url") and e.get("fails", 0) >= short_links.MAX_FAILS]
+    needs_you.write_section(
+        "short-links", f"Short links that wouldn't resolve ({short_links.MAX_FAILS} tries)",
+        "discover couldn't find where these tracker links point, so it never screened them. "
+        "Open them yourself.\n\n" + "\n".join(lines) if lines else "")
+
+
+def seen_keys(jobs):
+    """The jobs plus, for resolved short links, a copy under the short URL:
+    fetch_jobs sees the short link again next run and must find it seen."""
+    return jobs + [{**j, "url": j["short_url"]} for j in jobs if j.get("short_url")]
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--dry-run", action="store_true")
@@ -236,10 +288,15 @@ def main():
     known = {norm_url(j["url"]) for j in queue if j.get("url")}
     applied = set(apps)
 
-    todo, screened, added = [], [], []
+    todo, screened, added, defense_skipped = [], [], [], []
     for j in fresh:
+        why_defense = NEEDS_SPONSOR and defense.reason(j.get("company", ""), j.get("title", ""))
         if manual_only.is_manual_only(j.get("company", "")):
             print(f"skip  {j['company']} — {j['title']}: manual-only company (apply by hand)")
+        elif why_defense:
+            screened.append(j)
+            defense_skipped.append((j, why_defense))
+            print(f"skip  {j['company']} — {j['title']}: {why_defense} (-> defense.md)")
         elif not (j.get("url") or "").startswith("http"):
             screened.append(j)  # nothing to apply to
         elif norm_url(j["url"]) in known or match_key(j["company"], j["title"]) in applied:
@@ -249,6 +306,10 @@ def main():
             print(f"skip  {j['company']} — {j['title']}: tracker marks no sponsorship")
         else:
             todo.append(j)
+    links = short_links.load()
+    todo, link_counts = resolve_short_links(todo, known, screened, links)
+    print(f"short links: {link_counts['resolved']} resolved, {link_counts['retry']} retry next run, "
+          f"{link_counts['gave_up']} given up; defense/clearance skipped: {len(defense_skipped)}")
     if NEEDS_SPONSOR:
         checked = list(todo)
         todo, sponsor_skipped, results = sponsor_check(todo)
@@ -290,6 +351,7 @@ def main():
                 "sponsor_match": j.get("sponsor_match"),
                 "red_flags": sorted(set((j.get("red_flags") or []) + e["red_flags"])),
                 "source": j.get("source", ""), "url": j["url"],
+                **({"short_url": j["short_url"]} if j.get("short_url") else {}),
                 "first_seen": dt.date.today().isoformat(),
                 "posting_details": {"checked": dt.date.today().isoformat(), "evidence": e["evidence"]},
             }
@@ -301,10 +363,15 @@ def main():
 
     if args.dry_run:
         print(f"[dry-run] would add {len(added)}, mark {len(screened)} seen, "
+              f"list {len(defense_skipped)} in {defense.REPORT.name}, "
               f"save {n_manual} manual-only score(s) to {manual_only.REPORT}, "
               f"give up on {gave_up} page(s) that failed to load {MAX_LOAD_FAILS} times")
         return
     failures.save()
+    short_links.save(links)
+    short_link_section(links)
+    if defense_skipped:
+        defense.save(defense.add(defense_skipped, defense.load()))
     if n_manual:
         manual_only.save(manual)
     queue = sorted(queue + added, key=lambda x: -x.get("score", 0))
@@ -315,7 +382,7 @@ def main():
                                              "url": a["url"], "company": a["company"],
                                              "title": a["title"], "by": "discover (auto)"}
         auto_apply.save(auto_apply.APPROVALS, approvals)
-    seen_store.mark(screened)
+    seen_store.mark(seen_keys(screened))
     print(f"added {len(added)} job(s){' (approved)' if AUTO_APPROVE else ''}; marked {len(screened)} seen")
 
 

@@ -14,9 +14,13 @@ Matching, in order (first hit wins):
                   least 2 words and 8 letters (a lone "ai" or "labs" never
                   fuzzy-matches)                                     the ratio
 Tiers (thresholds in .env):
-  strong     USCIS initial approvals in the latest 2 fiscal years >= SPONSOR_STRONG_USCIS (5),
-             or certified tech LCAs >= SPONSOR_STRONG_LCA (10)
+  strong     USCIS initial approvals in the latest 2 fiscal years >= SPONSOR_STRONG_USCIS (5)
+             AND certified tech LCAs >= SPONSOR_STRONG_LCA (10): both signals
   some       at least 1 initial approval or tech LCA
+How sure the match is (match, confidence) is reported apart from the tier
+(how much they sponsor). A one-word common-English name matched exactly
+shows "exact_common" 0.90 until you confirm it; a name on file with no
+filings at all shows "empty" 0.0.
   not_found  no confident match: NO EVIDENCE, not proof they don't sponsor
   deny       profile/sponsor_overrides.json "deny" (and "allow" forces strong)
 SPONSOR_POLICY: strict (skip not_found and deny) | balanced (skip deny, flag
@@ -30,6 +34,7 @@ import difflib
 import functools
 import json
 import os
+import re
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -94,6 +99,7 @@ class DB:
         full = sorted(fy for fy, q in (self.meta.get("lca_quarters") or {}).items() if len(q) == 4)
         self.trend_fys = full[-2:] if len(full) >= 2 else []
         self.has_wage_level = bool(self.meta.get("wage_level_rows"))
+        self.has_title_levels = any("tech_titles" in r for r in list(self.records.values())[:50])
         self.by_key = defaultdict(list)
         for k in self.records:  # re-normalized: a normalize() fix needs no rebuild
             self.by_key[self._canon(normalize(k))].append(k)
@@ -149,7 +155,8 @@ def load_overrides(path=None):
     path = Path(path or overrides_path())
     data = json.loads(path.read_text()) if path.exists() else {}
     return {"allow": list(data.get("allow") or []), "deny": list(data.get("deny") or []),
-            "everify": dict(data.get("everify") or {})}
+            "everify": dict(data.get("everify") or {}),
+            "cap_exempt_maybe": list(data.get("cap_exempt_maybe") or [])}
 
 
 def _key(name, aliases):
@@ -224,12 +231,18 @@ def fuzzy_candidates(db, q, n=5, floor=FUZZY_MIN):
 
 def _sum(db, keys):
     tot = {"lca_total": 0, "lca_withdrawn": 0, "lca_tech": 0, "lca_tech_entry": 0, "fein_count": 0,
-           "lca_tech_by_fy": {}, "uscis_initial_by_fy": {}, "top_titles": [], "top_cities": []}
+           "lca_tech_wage1": 0, "lca_tech_wage2": 0, "tech_titles": {"entry": 0, "senior": 0, "unmarked": 0},
+           "lca_tech_by_fy": {}, "uscis_initial_by_fy": {}, "top_titles": [], "top_cities": [],
+           "mixed_names": [], "naics": []}
     titles, cities = {}, {}
     for k in keys:
         r = db.records[k]
-        for f in ("lca_total", "lca_withdrawn", "lca_tech", "lca_tech_entry"):
+        for f in ("lca_total", "lca_withdrawn", "lca_tech", "lca_tech_entry", "lca_tech_wage1", "lca_tech_wage2"):
             tot[f] += r.get(f, 0)
+        for lv, n in (r.get("tech_titles") or {}).items():
+            tot["tech_titles"][lv] = tot["tech_titles"].get(lv, 0) + n
+        tot["mixed_names"] += [m for m in r.get("mixed_names", []) if m not in tot["mixed_names"]]
+        tot["naics"] = sorted(set(tot["naics"]) | set(r.get("naics", [])))
         tot["fein_count"] += r.get("fein_count", len(r.get("fein") or []))
         for fy, n in r.get("lca_tech_by_fy", {}).items():
             tot["lca_tech_by_fy"][fy] = tot["lca_tech_by_fy"].get(fy, 0) + n
@@ -262,8 +275,35 @@ def _evidence(db, tot):
         lca += " ↓" if declining(db, tot) else ""
     else:
         lca = f"tech LCA={tot['lca_tech']}"
-    entry = f", entry I/II={tot['lca_tech_entry']}" if db.has_wage_level else ""
+    if db.has_title_levels:
+        tt = tot["tech_titles"]
+        entry = (f", wage I={tot['lca_tech_wage1']} II={tot['lca_tech_wage2']}, "
+                 f"titles entry={tt['entry']} senior={tt['senior']} unmarked={tt['unmarked']}")
+    else:  # a sponsors.json built before wage I / II were split
+        entry = f", entry I/II={tot['lca_tech_entry']}" if db.has_wage_level else ""
     return f"USCIS init {' '.join(parts) or 'n/a'}, {lca}{entry}"
+
+
+def _empty(tot):
+    """A name on file with nothing behind it: no LCA, no FEIN, no USCIS petition."""
+    return (not tot["lca_total"] and not tot["lca_withdrawn"] and not tot["fein_count"]
+            and not any(c["approved"] or c["denied"] for c in tot["uscis_initial_by_fy"].values()))
+
+
+# Likely cap-exempt employers (no H-1B lottery): universities and their
+# affiliates, nonprofit research organizations, government research labs.
+# A guess from the name or USCIS industry sector 61 (educational services);
+# only the employer can confirm. Add others in sponsor_overrides.json "cap_exempt_maybe".
+_CAP_EXEMPT = re.compile(r"(?i)\b(universit(y|ies)|college|polytechnic|institute of technology|school of medicine|"
+                         r"laborator(y|ies)|national lab|research (institute|center|foundation)|foundation|"
+                         r"hospital|medical center|health system|academy of sciences)\b")
+
+
+def cap_exempt_maybe(company, names, naics, overrides):
+    k = normalize(split_dba(company or "")[0])
+    if k and k in {normalize(n) for n in overrides.get("cap_exempt_maybe", [])}:
+        return True
+    return "61" in (naics or []) or any(_CAP_EXEMPT.search(n or "") for n in [company, *names])
 
 
 @functools.lru_cache(maxsize=1)
@@ -294,24 +334,36 @@ def lookup(company, db=None, overrides=None):
     q = aliases.get(q0, q0)
     res = {"company": company, "key": q, "tier": "not_found", "evidence": "", "matched_name": "",
            "match": None, "confidence": 0.0, "records": [], "totals": None, "flags": [], "merged": [],
+           "mixed_names": [], "cap_exempt_maybe": False,
            "pin": None, "aliased": q0 in aliases, "everify": everify(company, ov, aliases)}
     if db is None:
         res.update(match="no_db", evidence="sponsors.json not built")
     elif q:
         keys, how, conf, canon = _match(db, q)
-        if keys:
-            tot = _sum(db, keys)
+        tot = _sum(db, keys) if keys else None
+        if keys and _empty(tot):
+            main = keys[0]
+            res.update(match="empty", confidence=0.0, records=keys, totals=tot,
+                       matched_name=(db.records[main].get("names") or [main])[0],
+                       evidence=f"name on file ({(db.records[main].get('names') or [main])[0]}), no H-1B filings")
+        elif keys:
             recent = sum(tot["uscis_initial_by_fy"].get(fy, {}).get("approved", 0) for fy in db.recent_fys)
             any_init = sum(c["approved"] for c in tot["uscis_initial_by_fy"].values())
             s_uscis, s_lca = thresholds()
-            tier = ("strong" if recent >= s_uscis or tot["lca_tech"] >= s_lca
+            tier = ("strong" if recent >= s_uscis and tot["lca_tech"] >= s_lca
                     else "some" if any_init >= 1 or tot["lca_tech"] >= 1 else "not_found")
             main = max(keys, key=lambda k: db.records[k].get("lca_total", 0))
+            how = "alias" if how == "exact" and (q != q0 or q0 in aliases) else how  # incl. one you confirmed
+            if how == "exact" and q0 not in aliases and common_word(company):
+                how, conf = "exact_common", 0.90  # one common word: same name, maybe not the same company
+            names = [n for k in keys for n in db.records[k].get("names", [])]
             res.update(tier=tier, evidence=_evidence(db, tot), totals=tot, records=keys,
-                       match="alias" if how == "exact" and q != q0 else how, confidence=conf,
+                       match=how, confidence=conf,
                        matched_name=(db.records[main].get("names") or [main])[0],
                        flags=[DECLINE_FLAG] if declining(db, tot) else [],
                        merged=[] if q0 in aliases else merged_employers(db, keys),
+                       mixed_names=[] if q0 in aliases else tot["mixed_names"],
+                       cap_exempt_maybe=cap_exempt_maybe(company, names, tot["naics"], ov),
                        pin=db._canon(normalize(main)))
         else:
             res["evidence"] = "no H-1B record matched"
@@ -353,12 +405,25 @@ def merged_label(res, show=2):
     return f"⚠ merged {len(m)} employers ({'; '.join(names[:show])}{more})"
 
 
+def mixed_label(res):
+    """"⚠ FEIN names differ (Globex, Inc. vs Initech LLC)" ("" if none)."""
+    m = res.get("mixed_names") or []
+    return f"⚠ FEIN names differ ({res['matched_name']} vs {'; '.join(m[:2])})" if m else ""
+
+
+def match_label(res):
+    """"match:exact 1.00" — how sure we are WHO this is (apart from the tier)."""
+    if not res.get("match") or res["match"] == "no_db":
+        return "match:none"
+    return f"match:{res['match']} {res['confidence']:.2f}"
+
+
 def unconfirmed(res, aliases=None):
     """True when a match needs a human check: the posting company is one common
     English word and company_aliases.json has no entry for it. Any confidence,
     exact matches included: a one-word brand can equal an unrelated filer's
     name. `auto_apply.py sponsor-confirm NAME` adds the alias."""
-    if not res.get("match") or res["match"] == "no_db":
+    if not res.get("match") or res["match"] in ("no_db", "empty"):
         return False
     if not common_word(res["company"]):
         return False

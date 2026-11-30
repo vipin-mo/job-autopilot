@@ -123,12 +123,16 @@ def sponsor_label(j):
     r = sponsors.lookup(j["company"])
     if r["match"] == "no_db" and j.get("sponsor_tier"):
         h1b = f'H1B:{j["sponsor_tier"]} ({j.get("sponsor_evidence") or "saved"})'
-    else:
-        h1b = sponsors.short(r)
+    else:  # who it is (match) and how much they sponsor (H1B) are separate scores
+        h1b = f"{sponsors.match_label(r)} | {sponsors.short(r)}"
     if sponsors.unconfirmed(r):
         h1b += f" {sponsors.UNCONFIRMED} ({r['matched_name']})"
     if r.get("merged"):
         h1b += f" {sponsors.merged_label(r)}"
+    if r.get("mixed_names"):
+        h1b += f" {sponsors.mixed_label(r)}"
+    if r.get("cap_exempt_maybe"):
+        h1b += " cap_exempt_maybe: ask the employer"
     return h1b + ("" if r["everify"] == "yes" else f' E-Verify:{"no" if r["everify"] == "no" else "?"}')
 
 
@@ -323,9 +327,9 @@ def cmd_sponsor(args):
     if db is None:
         print("data/sponsors.json not built yet: run bash scripts/build_sponsors.sh")
     t = r["totals"] or {}
-    how = f"{r['match']}, confidence {r['confidence']:.2f}" if r["match"] else "no match"
     print(f"{name}  (key {r['key']!r})")
-    print(f"  tier       {r['tier']}  ({how})  policy {r['policy']} -> {r['policy_action']}")
+    print(f"  match      {sponsors.match_label(r).split(':', 1)[1]}   (how sure we are who this is)")
+    print(f"  tier       {r['tier']}   (how much they sponsor)  policy {r['policy']} -> {r['policy_action']}")
     print(f"  evidence   {r['evidence']}")
     if r["flags"]:
         print(f"  flags      {', '.join(r['flags'])}")
@@ -336,6 +340,12 @@ def cmd_sponsor(args):
         print(f"  {sponsors.merged_label(r).split(' (')[0]}: this match adds up different employers")
         for e in r["merged"]:
             print(f"    - {'; '.join(e['names'][:4])}  ({e['fein_count']} FEIN(s))")
+    if r.get("mixed_names"):
+        print(f"  ⚠ FEIN names differ: filed under the same FEIN as {r['matched_name']} "
+              f"(a rename, or a filing error): {'; '.join(r['mixed_names'])}")
+    if r.get("cap_exempt_maybe"):
+        print("  cap_exempt_maybe: may be cap-exempt (no lottery), going by its name or industry; "
+              "only the employer can confirm")
     if db is not None and r["records"]:
         legal = [n for k in r["records"] for n in db.records[k].get("names", [])]
         print(f"  legal names ({len(r['records'])} record(s), {t.get('fein_count', 0)} FEIN(s)): {'; '.join(legal[:8])}"
@@ -400,7 +410,7 @@ def confirm_one(name, allow_quit=False):
 
 def needs_confirm():
     """[(posting name, job count)] in the queue and latest fetch whose match shows
-    "⚠ match unconfirmed" or "⚠ merged", most jobs first. Manual-only companies
+    "⚠ match unconfirmed", "⚠ merged" or "⚠ FEIN names differ", most jobs first. Manual-only companies
     are left out: the tool never applies to them."""
     jobs = load(TO_APPLY, []) + load(DATA_DIR / "raw" / "latest.json", {}).get("jobs", [])
     counts, names = collections.Counter(), {}
@@ -414,7 +424,7 @@ def needs_confirm():
     out = []
     for k, n in counts.items():
         r = sponsors.lookup(names[k])
-        if sponsors.unconfirmed(r) or r["merged"]:
+        if sponsors.unconfirmed(r) or r["merged"] or r.get("mixed_names"):
             out.append((names[k], n))
     return sorted(out, key=lambda x: (-x[1], x[0].casefold()))
 
@@ -435,7 +445,7 @@ def cmd_sponsor_confirm(args):
     for i, (name, n) in enumerate(todo, 1):
         print(f"\n===== {i} of {len(todo)}: {name} ({n} job(s)) =====")
         r = sponsors.lookup(name)  # an earlier answer may have settled it
-        if not (sponsors.unconfirmed(r) or r["merged"]):
+        if not (sponsors.unconfirmed(r) or r["merged"] or r.get("mixed_names")):
             print("already settled by an earlier answer")
             done["settled"] += 1
             continue
