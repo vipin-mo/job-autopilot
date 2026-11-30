@@ -14,8 +14,12 @@ Matching, in order (first hit wins):
                   least 2 words and 8 letters (a lone "ai" or "labs" never
                   fuzzy-matches)                                     the ratio
 Tiers (thresholds in .env):
-  strong     USCIS initial approvals in the latest 2 fiscal years >= SPONSOR_STRONG_USCIS (5)
-             AND certified tech LCAs >= SPONSOR_STRONG_LCA (10): both signals
+  strong     in ONE window, the latest 2 fiscal years of USCIS data (e.g. FY25–FY26):
+             USCIS initial approvals >= SPONSOR_STRONG_USCIS (5) AND certified tech
+             LCAs >= SPONSOR_STRONG_LCA (10), both signals. Tech LCAs count only
+             window years with all 4 DOL quarters loaded (a partial year shows
+             "partial, not counted"). A sponsors.json built before quarters were
+             recorded counts all its tech LCAs.
   some       at least 1 initial approval or tech LCA
 How sure the match is (match, confidence) is reported apart from the tier
 (how much they sponsor). A one-word common-English name matched exactly
@@ -98,6 +102,10 @@ class DB:
         # trend: the latest two DOL fiscal years with all 4 quarters loaded
         full = sorted(fy for fy, q in (self.meta.get("lca_quarters") or {}).items() if len(q) == 4)
         self.trend_fys = full[-2:] if len(full) >= 2 else []
+        # the "strong" window: the USCIS years (else the latest full DOL years);
+        # tech LCAs count only its fully loaded years (None: an old build, count all)
+        self.window = sorted(self.recent_fys) or full[-2:]
+        self.lca_window = [fy for fy in self.window if fy in full] if self.meta.get("lca_quarters") else None
         self.has_wage_level = bool(self.meta.get("wage_level_rows"))
         self.has_title_levels = any("tech_titles" in r for r in list(self.records.values())[:50])
         self.by_key = defaultdict(list)
@@ -267,21 +275,44 @@ def declining(db, tot):
     return prev >= DECLINE_MIN and last < DECLINE_RATIO * prev
 
 
+def window_uscis(db, tot):
+    """Initial approvals in the window."""
+    return sum(tot["uscis_initial_by_fy"].get(fy, {}).get("approved", 0) for fy in db.window)
+
+
+def window_lca(db, tot):
+    """Certified tech LCAs in the window's fully loaded years (old build: all)."""
+    if db.lca_window is None:
+        return tot["lca_tech"]
+    return sum(tot["lca_tech_by_fy"].get(fy, 0) for fy in db.lca_window)
+
+
+def _fy(fy):
+    return f"FY{str(fy)[-2:]}"
+
+
 def _evidence(db, tot):
-    parts = [f"FY{str(fy)[-2:]}={tot['uscis_initial_by_fy'].get(fy, {}).get('approved', 0)}"
-             for fy in db.recent_fys]
-    if db.trend_fys:
-        lca = "tech LCA " + " ".join(f"FY{fy[-2:]}={tot['lca_tech_by_fy'].get(fy, 0)}" for fy in db.trend_fys)
-        lca += " ↓" if declining(db, tot) else ""
+    arrow = " ↓" if declining(db, tot) else ""
+    if not db.window:
+        return f"USCIS init n/a, tech LCA={tot['lca_tech']}{arrow}"
+    span = f"{_fy(db.window[0])}–{_fy(db.window[-1])}" if len(db.window) > 1 else _fy(db.window[0])
+    uscis = " ".join(f"{_fy(fy)}={tot['uscis_initial_by_fy'].get(fy, {}).get('approved', 0)}" for fy in db.window)
+    if db.lca_window is None:
+        lca = f"tech LCA {tot['lca_tech']} (all years){arrow}"
     else:
-        lca = f"tech LCA={tot['lca_tech']}"
+        per = " ".join(f"{_fy(fy)}={tot['lca_tech_by_fy'].get(fy, 0)}" for fy in db.lca_window)
+        partial = [_fy(fy) for fy in db.window if fy not in db.lca_window]
+        if partial:
+            per += ("; " if per else "") + f"{' '.join(partial)} partial, not counted"
+        lca = f"tech LCA {window_lca(db, tot)} ({per}{arrow})"
+    head = f"{span}: USCIS init {window_uscis(db, tot)} ({uscis}), {lca}"
     if db.has_title_levels:
         tt = tot["tech_titles"]
         entry = (f", wage I={tot['lca_tech_wage1']} II={tot['lca_tech_wage2']}, "
                  f"titles entry={tt['entry']} senior={tt['senior']} unmarked={tt['unmarked']}")
     else:  # a sponsors.json built before wage I / II were split
         entry = f", entry I/II={tot['lca_tech_entry']}" if db.has_wage_level else ""
-    return f"USCIS init {' '.join(parts) or 'n/a'}, {lca}{entry}"
+    return head + entry
 
 
 def _empty(tot):
@@ -347,10 +378,9 @@ def lookup(company, db=None, overrides=None):
                        matched_name=(db.records[main].get("names") or [main])[0],
                        evidence=f"name on file ({(db.records[main].get('names') or [main])[0]}), no H-1B filings")
         elif keys:
-            recent = sum(tot["uscis_initial_by_fy"].get(fy, {}).get("approved", 0) for fy in db.recent_fys)
             any_init = sum(c["approved"] for c in tot["uscis_initial_by_fy"].values())
             s_uscis, s_lca = thresholds()
-            tier = ("strong" if recent >= s_uscis and tot["lca_tech"] >= s_lca
+            tier = ("strong" if window_uscis(db, tot) >= s_uscis and window_lca(db, tot) >= s_lca
                     else "some" if any_init >= 1 or tot["lca_tech"] >= 1 else "not_found")
             main = max(keys, key=lambda k: db.records[k].get("lca_total", 0))
             how = "alias" if how == "exact" and (q != q0 or q0 in aliases) else how  # incl. one you confirmed
@@ -479,7 +509,7 @@ def gate(res, policy_=None):
 
 
 def short(res):
-    """One review-line label: H1B:strong (USCIS init FY26=40 FY25=14, tech LCA=220)."""
+    """One review-line label: H1B:strong (FY25–FY26: USCIS init 54 (FY25=14 FY26=40), tech LCA 220 (...))."""
     if res["match"] == "no_db":
         return "H1B:? (sponsors.json not built)"
     if res["tier"] == "not_found" and not res["totals"]:

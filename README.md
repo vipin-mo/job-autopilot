@@ -177,9 +177,11 @@ companies by `SPONSOR_POLICY` and screens the strongest sponsors first.
    rows it couldn't parse.
 
 **Tiers** (thresholds in `.env`):
-- `strong`: at least `SPONSOR_STRONG_USCIS` USCIS initial approvals in the
-  latest 2 fiscal years **and** at least `SPONSOR_STRONG_LCA` certified tech
-  LCAs (SOC 15-*). Both signals are needed.
+- `strong`: in the same window, the latest 2 fiscal years of USCIS data
+  (e.g. FY25–FY26), at least `SPONSOR_STRONG_USCIS` USCIS initial approvals
+  **and** at least `SPONSOR_STRONG_LCA` certified tech LCAs (SOC 15-*). Both
+  signals are needed. Tech LCAs only count window years with all 4 DOL
+  quarters loaded; a partial year shows as `FY26 partial, not counted`.
 - `some`: at least one initial approval or one tech LCA.
 - `not_found`: no confident match. That means **no evidence**, not proof the
   company doesn't sponsor. New startups land here; add them to `allow`.
@@ -212,7 +214,7 @@ similar; "II" and titles with no level are unmarked.
 
 `h1b_declining` (info only) means the latest full DOL fiscal year has under
 half the tech LCAs of the year before, which had at least 10. The evidence
-then reads e.g. `tech LCA FY25=120 FY26=40 ↓`. Evidence also shows
+then reads e.g. `FY25–FY26: USCIS init 6 (FY25=2 FY26=4), tech LCA 160 (FY25=120 FY26=40 ↓)`. Evidence also shows
 entry-level (wage level I/II) tech LCAs. `discover --dry-run` lists
 matches below confidence 1.0, one-word common-English company names whose
 match isn't exact, and declining companies.
@@ -331,7 +333,7 @@ flags: `approve --top` skips them, but you can still approve by number.
 | `MAX_POSTING_AGE_DAYS_BOARDS` | `60` | Same for your own Greenhouse/Ashby/Lever boards |
 | `RUNNER_AUTO_APPROVE_DISCOVERED` | `0` | `1` = approve what passes screening automatically |
 | `SPONSOR_POLICY` | `balanced` | `strict`: skip no-record and `deny` companies; `balanced`: skip `deny`, flag no-record ones `no_h1b_history`; `off`: info only |
-| `SPONSOR_STRONG_USCIS` / `SPONSOR_STRONG_LCA` | `5` / `10` | `strong` needs both: this many USCIS initial approvals (latest 2 FYs) and tech LCAs |
+| `SPONSOR_STRONG_USCIS` / `SPONSOR_STRONG_LCA` | `5` / `10` | `strong` needs both, in the same latest-2-FY window: this many USCIS initial approvals and tech LCAs |
 | `RUNNER_HEADLESS` | `1` | `0` shows the browser |
 | `GMAIL_ADDRESS` / `GMAIL_APP_PASSWORD` | — | Gmail via App Password (see above) |
 | `JOB_PROFILE_DIR` / `JOB_DATA_DIR` | `profile/` / `data/` | Move your profile or state elsewhere |

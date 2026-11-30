@@ -253,8 +253,9 @@ def test_tier_thresholds(db, monkeypatch):
 
 def test_evidence_and_short_label(db):
     r = look(db, "Acme AI")
-    assert r["evidence"] == "USCIS init FY26=0 FY25=0, tech LCA=12"   # old build: no trend, no wage data
-    assert L.short(r) == "H1B:some (USCIS init FY26=0 FY25=0, tech LCA=12)"
+    # old build: no quarters recorded (all tech LCAs count), no wage data
+    assert r["evidence"] == "FY25–FY26: USCIS init 0 (FY25=0 FY26=0), tech LCA 12 (all years)"
+    assert L.short(r) == "H1B:some (FY25–FY26: USCIS init 0 (FY25=0 FY26=0), tech LCA 12 (all years))"
     assert L.match_label(r) == "match:exact 1.00" and L.match_label(look(db, "Nobody Here")) == "match:none"
     assert L.short(look(db, "Nobody Here")) == "H1B:not_found"
 
@@ -273,11 +274,33 @@ def test_declining_flag_and_trend_evidence():
     db = L.DB(json.loads(json.dumps(TREND)), aliases={})
     r = look(db, "Falling")
     assert r["flags"] == ["h1b_declining"]
-    assert r["evidence"] == "USCIS init FY26=0 FY25=0, tech LCA FY25=120 FY26=40 ↓, entry I/II=30"
+    assert r["evidence"] == "FY25–FY26: USCIS init 0 (FY25=0 FY26=0), tech LCA 160 (FY25=120 FY26=40 ↓), entry I/II=30"
     assert look(db, "Half")["flags"] == []          # exactly 50%: not below
     assert look(db, "Small")["flags"] == []         # FY25 under 10
     assert look(db, "Rising")["flags"] == []
     assert "↓" not in look(db, "Rising")["evidence"]
+
+
+WINDOW = {
+    "_meta": {"uscis_fys": [2026, 2025, 2024],
+              "lca_quarters": {"2024": [1, 2, 3, 4], "2025": [1, 2, 3, 4], "2026": [1, 2, 3, 4]}},
+    "old lcas": dict(rec(["Old Lcas Inc"], tech=40), lca_tech_by_fy={"2024": 38, "2025": 2},
+                     uscis_initial_by_fy={"2026": {"approved": 9, "denied": 0}}),
+    "both now": dict(rec(["Both Now Inc"], tech=12), lca_tech_by_fy={"2025": 4, "2026": 8},
+                     uscis_initial_by_fy={"2025": {"approved": 5, "denied": 0}}),
+}
+
+
+def test_strong_counts_both_signals_in_the_same_window():
+    data = json.loads(json.dumps(WINDOW))
+    db = L.DB(data, aliases={})
+    assert db.window == ["2025", "2026"]
+    r = look(db, "Old Lcas")              # 40 tech LCAs in all, but only 2 in FY25–FY26
+    assert r["tier"] == "some" and r["evidence"].startswith("FY25–FY26: USCIS init 9 (FY25=0 FY26=9), tech LCA 2 (")
+    assert look(db, "Both Now")["tier"] == "strong"
+    data["_meta"]["lca_quarters"]["2026"] = [1, 2, 3]   # FY2026 not fully loaded: its 8 don't count
+    r = look(L.DB(data, aliases={}), "Both Now")
+    assert r["tier"] == "some" and "tech LCA 4 (FY25=4; FY26 partial, not counted)" in r["evidence"]
 
 
 def test_trend_needs_two_full_fiscal_years():
@@ -285,7 +308,7 @@ def test_trend_needs_two_full_fiscal_years():
     data["_meta"]["lca_quarters"]["2026"] = [1, 2]   # FY2026 half loaded
     db = L.DB(data, aliases={})
     r = look(db, "Falling")
-    assert r["flags"] == [] and "tech LCA=160" in r["evidence"]
+    assert r["flags"] == [] and "tech LCA 120 (FY25=120; FY26 partial, not counted)" in r["evidence"]
 
 
 def test_common_word(monkeypatch, tmp_path):
@@ -549,7 +572,7 @@ def test_not_merged_when_names_differ_only_by_suffix_or_aliases_group_them():
 
 def test_review_shows_trend_arrow_and_entry_count(review_db):
     line = _line("Lantern Labs")
-    assert "tech LCA FY25=25 FY26=5 ↓" in line and "entry I/II=7" in line
+    assert "tech LCA 30 (FY25=25 FY26=5 ↓)" in line and "entry I/II=7" in line
     assert "↓" not in _line("Kite") and "entry I/II=1" in _line("Kite")
 
 
@@ -782,7 +805,8 @@ def test_empty_record_is_not_a_match(cert_db):
 
 def test_evidence_splits_wage_levels_and_title_levels(cert_db):
     assert look(cert_db, "Kite")["evidence"] == (
-        "USCIS init FY26=6 FY25=0, tech LCA=12, wage I=2 II=3, titles entry=1 senior=8 unmarked=3")
+        "FY25–FY26: USCIS init 6 (FY25=0 FY26=6), tech LCA 12 (all years), wage I=2 II=3, "
+        "titles entry=1 senior=8 unmarked=3")
 
 
 def test_mixed_fein_names_warn_until_aliased(cert_db):
