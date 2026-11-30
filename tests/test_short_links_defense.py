@@ -14,6 +14,7 @@ REDIRECTS = {
     "https://go.example.nyc/http": "http://jobs.example.com/1",
     "https://go.example.nyc/loop": "https://go.example.nyc/a",
     "https://go.example.nyc/fake": "https://jobs.ashbyhq.com.evil.example/1",
+    "https://go.example.nyc/own": "https://careers.globex.example/jobs/1",
 }
 
 
@@ -37,40 +38,65 @@ def test_is_short_and_check():
     assert not short_links.is_short("https://go.example.nyc.evil.example/x8")
     assert not short_links.is_short("https://jobs.ashbyhq.com/globex/1")
     assert short_links.check("https://jobs.ashbyhq.com/globex/1") is None
-    assert short_links.check("https://careers.globex.example/jobs/1") is None     # an employer's own site is fine
+    assert "not a job site (ATS): careers.globex.example" in short_links.check("https://careers.globex.example/jobs/1")
     assert "not https" in short_links.check("http://jobs.example.com/1")
     assert "another short link" in short_links.check("https://go.example.nyc/a", HOSTS)
     assert "look-alike" in short_links.check("https://jobs.ashbyhq.com.evil.example/1")
 
 
-@pytest.mark.parametrize("short,ok", [
-    ("https://go.example.nyc/a", True), ("https://go.example.nyc/http", False),
-    ("https://go.example.nyc/loop", False), ("https://go.example.nyc/fake", False),
-    ("https://go.example.nyc/gone", False),
+@pytest.mark.parametrize("short,ok,terminal", [
+    ("https://go.example.nyc/a", True, False), ("http://go.example.nyc/a", True, False),   # asked over https
+    ("https://go.example.nyc/http", False, True), ("https://go.example.nyc/loop", False, True),
+    ("https://go.example.nyc/fake", False, True), ("https://go.example.nyc/own", False, True),
+    ("https://go.example.nyc/gone", False, False),                 # no answer: retried next run
 ])
-def test_resolve(short, ok):
-    final, why = short_links.resolve(short, follow=follow, hosts_=HOSTS)
-    assert (final is not None) is ok and (why is None) is ok
+def test_resolve(short, ok, terminal):
+    final, why, dest = short_links.resolve(short, follow=follow, hosts_=HOSTS)
+    assert (final is not None) is ok and (why is None) is ok and bool(dest) is terminal
 
 
-def test_resolve_jobs_store_retries_and_gives_up():
+def test_plain_http_hop_and_redirect_cap(monkeypatch):
+    import urllib.error
+    import urllib.request
+    h = short_links._Redirects()
+    req = urllib.request.Request("https://go.example.nyc/a")
+    with pytest.raises(short_links.Refused, match="plain-http"):
+        h.redirect_request(req, None, 302, "Found", {}, "http://jobs.lever.co/globex/1")
+    assert h.redirect_request(req, None, 302, "Found", {}, "https://jobs.lever.co/globex/1") is not None
+    assert short_links._Redirects.max_redirections == short_links.MAX_REDIRECTS == 5
+
+    def too_many(req, timeout):  # what urllib raises once it stops following
+        raise urllib.error.HTTPError(req.full_url, 302, "redirect loop", {}, None)
+    monkeypatch.setattr(short_links._OPENER, "open", too_many)
+    final, why, dest = short_links.resolve("https://go.example.nyc/a", hosts_=HOSTS)
+    assert final is None and "more than 5 redirects" in why and dest
+
+
+def test_off_ats_link_goes_to_needs_you_at_once(tmp_path, monkeypatch):
+    import needs_you
+    monkeypatch.setattr(needs_you, "FILE", tmp_path / "needs_you.md")
     store = {}
-    jobs = [J(1, "https://go.example.nyc/a"), J(2, "https://go.example.nyc/gone")]
-    ok, retry, lost = short_links.resolve_jobs(jobs, store, "2026-11-28", follow=follow)
-    assert [j["url"] for j in ok] == ["https://jobs.ashbyhq.com/globex/1"]
-    assert ok[0]["short_url"] == "https://go.example.nyc/a"
-    assert [j["short_url"] if "short_url" in j else j["url"] for j in retry] == ["https://go.example.nyc/gone"]
-    assert store["https://go.example.nyc/gone"]["fails"] == 1 and "OSError" in retry[0]["short_link_error"]
-    calls = []
+    ok, retry, lost = short_links.resolve_jobs([J(1, "https://go.example.nyc/own")], store, "2026-11-30",
+                                               follow=follow)
+    assert ok == [] and retry == [] and len(lost) == 1
+    e = store["https://go.example.nyc/own"]
+    assert e["host"] == "careers.globex.example" and e["fails"] == 0 and short_links.given_up(e)
+    discover.short_link_section(store)
+    text = needs_you.FILE.read_text()
+    assert "-> careers.globex.example" in text and "https://careers.globex.example/jobs/1" in text
+
+
+def test_each_short_link_counts_once_per_run():
+    store, calls = {}, []
 
     def counting(url, timeout):
         calls.append(url)
         return follow(url, timeout)
-    for day in ("2026-11-29", "2026-11-30"):
-        jobs = [J(1, "https://go.example.nyc/a"), J(2, "https://go.example.nyc/gone")]
-        ok, retry, lost = short_links.resolve_jobs(jobs, store, day, follow=counting)
-    assert "https://go.example.nyc/a" not in calls                  # known links aren't fetched again
-    assert len(lost) == 1 and store["https://go.example.nyc/gone"]["fails"] == 3 and retry == []
+    jobs = [J(i, "https://go.example.nyc/gone") for i in range(3)] + [J(9, "https://go.example.nyc/a"),
+                                                                       J(8, "https://go.example.nyc/a")]
+    ok, retry, lost = short_links.resolve_jobs(jobs, store, "2026-11-30", follow=counting)
+    assert sorted(calls) == ["https://go.example.nyc/a", "https://go.example.nyc/gone"]
+    assert store["https://go.example.nyc/gone"]["fails"] == 1 and len(retry) == 3 and len(ok) == 2
 
 
 def test_discover_resolves_dedupes_and_marks_seen(monkeypatch, capsys):

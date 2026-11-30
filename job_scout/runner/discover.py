@@ -22,6 +22,7 @@
    runs) is listed in data/needs_you.md and marked seen.
    Also before screening: tracker short links (search.json
    "short_link_hosts") are resolved to the real job URL (short_links.py;
+   only a known ATS page is opened; a link to any other host, or one
    unresolvable after 3 runs -> needs_you.md), and, if you need
    sponsorship, defense / clearance jobs are skipped and listed in
    data/defense.md, and titles with only a soft term ("Federal") get the
@@ -241,7 +242,7 @@ def resolve_short_links(todo, known, screened, links, follow=None):
             continue
         if j in lost:
             screened.append(j)
-            print(f"gave up {j['company']} — {j['title']}: short link won't resolve "
+            print(f"gave up {j['company']} — {j['title']}: short link not opened "
                   f"({j['short_link_error']}) -> needs_you.md")
             continue
         nu = norm_url(j["url"])
@@ -256,12 +257,20 @@ def resolve_short_links(todo, known, screened, links, follow=None):
 
 
 def short_link_section(links):
-    lines = [f"- [ ] {u}  ({e.get('reason')}; {e['fails']} tries, last {e.get('last_try')})"
-             for u, e in sorted(links.items()) if not e.get("url") and e.get("fails", 0) >= short_links.MAX_FAILS]
+    lines = []
+    for u, e in sorted(links.items()):
+        if not short_links.given_up(e):
+            continue
+        if e.get("dest"):
+            lines.append(f"- [ ] {u}  -> {e.get('host') or '?'} (not opened: {e.get('reason')}; "
+                         f"{e.get('last_try')})\n      {e['dest']}")
+        else:
+            lines.append(f"- [ ] {u}  ({e.get('reason')}; {e['fails']} tries, last {e.get('last_try')})")
     needs_you.write_section(
-        "short-links", f"Short links that wouldn't resolve ({short_links.MAX_FAILS} tries)",
-        "discover couldn't find where these tracker links point, so it never screened them. "
-        "Open them yourself.\n\n" + "\n".join(lines) if lines else "")
+        "short-links", "Short links discover didn't open",
+        "These tracker links either led off the known job sites (the host is shown; discover only "
+        f"opens pages on a known ATS) or wouldn't resolve in {short_links.MAX_FAILS} runs. "
+        "Open them yourself if they look right.\n\n" + "\n".join(lines) if lines else "")
 
 
 def flag_defense_maybe(j):
