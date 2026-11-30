@@ -322,6 +322,21 @@ def lookup(company, db=None, overrides=None):
     return res
 
 
+def unconfirmed(res, aliases=None):
+    """True when a match needs a human check: the posting company is one common
+    English word, the match isn't exact (confidence < 1.0), and
+    company_aliases.json has no entry for it."""
+    if not res.get("match") or res["match"] == "no_db" or res.get("confidence", 0) >= 1.0:
+        return False
+    if not common_word(res["company"]):
+        return False
+    aliases = load_aliases() if aliases is None else aliases
+    return normalize(split_dba(res["company"] or "")[0]) not in aliases
+
+
+UNCONFIRMED = "⚠ match unconfirmed"
+
+
 def denied(company, overrides=None):
     """True if the company is on the "deny" override list (no sponsors.json needed)."""
     aliases = load_aliases()

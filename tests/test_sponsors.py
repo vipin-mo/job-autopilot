@@ -416,3 +416,53 @@ def test_review_line_shows_saved_tier_without_db():
     line = auto_apply.describe(j, sponsor=True)
     assert "H1B:some (USCIS init FY26=2 FY25=0, tech LCA=3)" in line and "E-Verify:?" in line
     assert "H1B" not in auto_apply.describe(j)
+
+
+# ---------------------------------------------------------------- review warnings
+
+REVIEW = {
+    "_meta": {"uscis_fys": [2026, 2025], "lca_quarters": {"2025": [1, 2, 3, 4], "2026": [1, 2, 3, 4]},
+              "wage_level_rows": 10},
+    "lantern labs": dict(rec(["Lantern Labs, Inc."], tech=30), lca_tech_by_fy={"2025": 25, "2026": 5},
+                         lca_tech_entry=7),
+    "kite": dict(rec(["Kite LLC"], tech=4), lca_tech_by_fy={"2025": 2, "2026": 2}, lca_tech_entry=1),
+    "harbor works": dict(rec(["Harbor Works Inc"], tech=4), lca_tech_by_fy={"2025": 2, "2026": 2}),
+}
+
+
+@pytest.fixture
+def review_db(monkeypatch, tmp_path):
+    words = tmp_path / "words"
+    words.write_text("lantern\nkite\nharbor\nglobex\n")
+    monkeypatch.setattr(L, "WORDS_FILE", words)
+    L._common_words.cache_clear()
+    db = L.DB(json.loads(json.dumps(REVIEW)), aliases={})
+    monkeypatch.setattr(L, "load_db", lambda path=None: db)
+    yield db
+    L._common_words.cache_clear()
+
+
+def _line(company):
+    return auto_apply.describe({"score": 70, "company": company, "title": "SWE", "red_flags": [],
+                                "url": "https://jobs.ashbyhq.com/x/1"}, sponsor=True)
+
+
+def test_review_warns_on_inexact_one_common_word_match(review_db):
+    line = _line("Lantern")                        # brand match, 0.95
+    assert "⚠ match unconfirmed (Lantern Labs, Inc.)" in line
+
+
+def test_review_no_warning_when_exact_two_words_or_aliased(review_db):
+    assert "unconfirmed" not in _line("Kite")             # exact match
+    assert "unconfirmed" not in _line("Lantern Labs")     # exact match
+    assert "unconfirmed" not in _line("Harbor")           # no match at all ("works" is not generic)
+    r = L.lookup("Lantern", db=review_db, overrides=NO_OV)
+    assert L.unconfirmed(r, aliases={})
+    assert not L.unconfirmed(r, aliases={"lantern": "lantern labs"})   # you added an alias
+    assert not L.unconfirmed(L.lookup("Nobody", db=review_db, overrides=NO_OV), aliases={})
+
+
+def test_review_shows_trend_arrow_and_entry_count(review_db):
+    line = _line("Lantern Labs")
+    assert "tech LCA FY25=25 FY26=5 ↓" in line and "entry I/II=7" in line
+    assert "↓" not in _line("Kite") and "entry I/II=1" in _line("Kite")

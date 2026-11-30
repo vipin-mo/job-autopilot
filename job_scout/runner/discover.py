@@ -153,10 +153,9 @@ def sponsor_report(jobs, results, dry_run, n=15):
             print("matches with confidence < 1.0 (check with auto_apply.py sponsor NAME), lowest first:")
         for r in low:
             print(f"  {r['confidence']:.3f} {r['match']:<10} {r['company']!r} -> {r['matched_name']!r}: {r['tier']}")
-        common = [r for r in results if r["match"] and r["match"] != "no_db" and r["confidence"] < 1.0
-                  and sponsors.common_word(r["company"])]
+        common = [r for r in results if sponsors.unconfirmed(r)]
         if common:
-            print("one common English word, match not exact (check these first):")
+            print("one common English word, match not exact, no alias (check these first):")
         for r in sorted(common, key=lambda r: r["company"].lower()):
             print(f"  {r['confidence']:.3f} {r['match']:<10} {r['company']!r} -> {r['matched_name']!r}: {r['tier']}")
         down = [r for r in results if sponsors.DECLINE_FLAG in (r.get("flags") or [])]

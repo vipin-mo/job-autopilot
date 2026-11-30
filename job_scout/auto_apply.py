@@ -110,14 +110,18 @@ def undecided(queue, approvals, log):
 
 
 def sponsor_label(j):
-    """"H1B:strong (USCIS init FY26=40 FY25=14, tech LCA=220) E-Verify:?" — looked
-    up live so new overrides show at once; the tier saved by discover if
-    sponsors.json isn't built."""
+    """"H1B:strong (USCIS init FY26=40 FY25=14, tech LCA FY25=120 FY26=40 ↓,
+    entry I/II=30) E-Verify:?", plus "⚠ match unconfirmed" for a one-word
+    common-English company name matched inexactly with no alias. Looked up
+    live so new overrides and aliases show at once; the tier saved by
+    discover if sponsors.json isn't built."""
     r = sponsors.lookup(j["company"])
     if r["match"] == "no_db" and j.get("sponsor_tier"):
         h1b = f'H1B:{j["sponsor_tier"]} ({j.get("sponsor_evidence") or "saved"})'
     else:
         h1b = sponsors.short(r)
+    if sponsors.unconfirmed(r):
+        h1b += f" {sponsors.UNCONFIRMED} ({r['matched_name']})"
     return h1b + ("" if r["everify"] == "yes" else f' E-Verify:{"no" if r["everify"] == "no" else "?"}')
 
 
