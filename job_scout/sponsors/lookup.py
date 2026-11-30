@@ -37,7 +37,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "job_scout"))
 import paths  # noqa: E402
-from company_key import load_aliases, normalize, pin_alias, split_dba  # noqa: E402
+from company_key import load_aliases, normalize, pin_aliases, split_dba  # noqa: E402
 
 # Settings from .env, read the way fetch_jobs.py does: only these keys, the
 # shell's environment wins, and nothing secret enters this process.
@@ -369,15 +369,30 @@ def unconfirmed(res, aliases=None):
 UNCONFIRMED = "⚠ match unconfirmed"
 
 
-def confirm(res, path=None):
-    """Pin the posting name to the matched employer in company_aliases.json:
-    "<name>": "<matched employer key>". Returns (variant, canonical)."""
+def confirm(res, mode="main", path=None, aliases=None):
+    """Save your answer to "is this the right company?" in company_aliases.json
+    and return the {variant: canonical} pairs written.
+      main: "<name>" -> the main matched employer (the one with most LCAs)
+      all:  "<name>" and every matched employer's key -> one group key (the
+            name), so a merged match keeps all its employers and FEINs.
+            Employers you already aliased elsewhere are left alone."""
     if not res.get("pin"):
         raise ValueError(f"no match to confirm for {res.get('company')!r}")
     variant = normalize(split_dba(res["company"] or "")[0])
-    pin_alias(variant, res["pin"], path)
+    if mode == "main":
+        pairs = {variant: res["pin"]}
+    elif mode == "all":
+        aliases = load_aliases() if aliases is None else aliases
+        pairs = {variant: variant}
+        for k in res["records"]:
+            nk = normalize(k)
+            if nk != variant and nk not in aliases:
+                pairs[nk] = variant
+    else:
+        raise ValueError(f"mode must be main or all, not {mode!r}")
+    pin_aliases(pairs, path)
     _CACHE.clear()  # the DB holds the old aliases
-    return variant, res["pin"]
+    return pairs
 
 
 def denied(company, overrides=None):

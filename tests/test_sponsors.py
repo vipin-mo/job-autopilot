@@ -500,9 +500,10 @@ def test_exact_one_word_match_to_unrelated_filer_warns_until_confirmed(review_db
         company_key._file_aliases.cache_clear()
 
 
-def test_confirm_refuses_without_a_match(review_db):
-    with pytest.raises(SystemExit, match="nothing to confirm"):
+def test_confirm_refuses_without_a_match(review_db, capsys):
+    with pytest.raises(SystemExit) as e:
         auto_apply.cmd_sponsor_confirm(argparse.Namespace(company=["Nobody", "Here"]))
+    assert e.value.code == 1 and "nothing to confirm" in capsys.readouterr().out
 
 
 MERGED = {
@@ -546,3 +547,119 @@ def test_review_shows_trend_arrow_and_entry_count(review_db):
     line = _line("Lantern Labs")
     assert "tech LCA FY25=25 FY26=5 ↓" in line and "entry I/II=7" in line
     assert "↓" not in _line("Kite") and "entry I/II=1" in _line("Kite")
+
+
+# ---------------------------------------------------------------- confirming merged matches, batch confirm
+
+@pytest.fixture
+def confirm_env(monkeypatch, tmp_path):
+    """Words list, a temp alias file, and a DB rebuilt with the current aliases
+    on every load (as after a real write)."""
+    import company_key
+    words = tmp_path / "words"
+    words.write_text("lantern\nkite\nharbor\n")
+    monkeypatch.setattr(L, "WORDS_FILE", words)
+    alias_file = tmp_path / "company_aliases.json"
+    alias_file.write_text('{"_comment": "kept"}')
+    monkeypatch.setattr(company_key, "aliases_path", lambda: alias_file)
+    data = {**json.loads(json.dumps(REVIEW)), **{k: v for k, v in MERGED.items() if k != "_meta"}}
+    monkeypatch.setattr(L, "load_db", lambda path=None: L.DB(json.loads(json.dumps(data))))
+    L._common_words.cache_clear()
+    company_key._file_aliases.cache_clear()
+    monkeypatch.setattr(auto_apply, "TO_APPLY", tmp_path / "to_apply.json")
+    monkeypatch.setattr(auto_apply, "DATA_DIR", tmp_path)
+    yield alias_file
+    L._common_words.cache_clear()
+    company_key._file_aliases.cache_clear()
+
+
+def _answers(monkeypatch, *answers):
+    prompts, it = [], iter(answers)
+
+    def fake(prompt):
+        prompts.append(prompt)
+        try:
+            return next(it)
+        except StopIteration:
+            raise EOFError from None
+    monkeypatch.setattr("builtins.input", fake)
+    return prompts
+
+
+def test_confirm_merged_all_keeps_the_whole_group(confirm_env, monkeypatch, capsys):
+    prompts = _answers(monkeypatch, "a")
+    assert auto_apply.confirm_one("Zephyr") == "saved"
+    assert prompts == ["Is this the right company? [a]ll / [m]ain only / [n]o "]
+    assert json.loads(confirm_env.read_text()) == {
+        "_comment": "kept", "zephyr": "zephyr",
+        "denverly technologies": "zephyr", "poastly technologies": "zephyr"}
+    r = L.lookup("Zephyr", overrides=NO_OV)
+    assert sorted(r["records"]) == ["denverly technologies", "poastly technologies"]   # both kept
+    assert r["totals"]["lca_tech"] == 6 and r["totals"]["fein_count"] == 2
+    assert r["merged"] == [] and not L.unconfirmed(r)
+    assert "merged" not in _line("Zephyr")
+
+
+def test_confirm_merged_main_only_and_no(confirm_env, monkeypatch):
+    _answers(monkeypatch, "n")
+    assert auto_apply.confirm_one("Zephyr") == "skipped"
+    assert json.loads(confirm_env.read_text()) == {"_comment": "kept"}
+    _answers(monkeypatch, "y")                      # not an option for a merged match
+    assert auto_apply.confirm_one("Zephyr") == "skipped"
+    _answers(monkeypatch, "m")
+    assert auto_apply.confirm_one("Zephyr") == "saved"
+    assert json.loads(confirm_env.read_text()) == {"_comment": "kept", "zephyr": "denverly technologies"}
+    r = L.lookup("Zephyr", overrides=NO_OV)
+    assert r["records"] == ["denverly technologies"] and r["merged"] == []
+
+
+def test_confirm_all_leaves_employers_you_aliased_elsewhere(confirm_env, monkeypatch):
+    confirm_env.write_text('{"poastly technologies": "poastly"}')
+    import company_key
+    company_key._file_aliases.cache_clear()
+    r = L.lookup("Zephyr", overrides=NO_OV)
+    pairs = L.confirm({**r, "records": ["denverly technologies", "poastly technologies"]}, "all")
+    assert pairs == {"zephyr": "zephyr", "denverly technologies": "zephyr"}
+    assert json.loads(confirm_env.read_text())["poastly technologies"] == "poastly"
+
+
+def _feed(env_dir, queue, latest):
+    (env_dir / "to_apply.json").write_text(json.dumps([{"company": c} for c in queue]))
+    (env_dir / "raw").mkdir(exist_ok=True)
+    (env_dir / "raw" / "latest.json").write_text(json.dumps({"jobs": [{"company": c} for c in latest]}))
+
+
+def test_all_unconfirmed_goes_through_each_with_a_count(confirm_env, monkeypatch, capsys):
+    _feed(confirm_env.parent, ["Kite"], ["Zephyr", "Zephyr", "Zephyr", "Kite", "Lantern", "Lantern Labs",
+                                         "Zephyr Inc", "Harbor", ""])
+    assert auto_apply.needs_confirm() == [("Zephyr", 3), ("Kite", 2), ("Lantern", 1), ("Zephyr Inc", 1)]
+    prompts = _answers(monkeypatch, "a", "n", "y")
+    auto_apply.cmd_sponsor_confirm(argparse.Namespace(company=[], all_unconfirmed=True))
+    out = capsys.readouterr().out
+    assert "===== 1 of 4: Zephyr (3 job(s)) =====" in out and "===== 3 of 4: Lantern (1 job(s)) =====" in out
+    assert "already settled by an earlier answer" in out          # "Zephyr Inc" after [a]ll for Zephyr
+    assert "confirmed 2, skipped 1, already settled 1, of 4" in out
+    assert len(prompts) == 3 and prompts[0].endswith("[n]o / [q]uit ") and prompts[1].endswith("[y/N] / [q]uit ")
+    saved = json.loads(confirm_env.read_text())
+    assert saved["zephyr"] == "zephyr" and saved["lantern"] == "lantern labs" and "kite" not in saved
+    assert auto_apply.needs_confirm() == [("Kite", 2)]
+
+
+def test_all_unconfirmed_q_quits_and_keeps_answers(confirm_env, monkeypatch, capsys):
+    _feed(confirm_env.parent, [], ["Zephyr", "Zephyr", "Kite", "Lantern"])
+    _answers(monkeypatch, "m", "q")
+    auto_apply.cmd_sponsor_confirm(argparse.Namespace(company=[], all_unconfirmed=True))
+    out = capsys.readouterr().out
+    assert "quit at 2 of 3; answers so far are saved" in out and "3 of 3" not in out
+    assert json.loads(confirm_env.read_text()) == {"_comment": "kept", "zephyr": "denverly technologies"}
+    _answers(monkeypatch)                                    # no input at all (EOF) also quits
+    auto_apply.cmd_sponsor_confirm(argparse.Namespace(company=[], all_unconfirmed=True))
+    assert "quit at 1 of 2" in capsys.readouterr().out
+
+
+def test_all_unconfirmed_with_nothing_to_do(confirm_env, capsys):
+    _feed(confirm_env.parent, [], ["Lantern Labs", "Harbor"])
+    auto_apply.cmd_sponsor_confirm(argparse.Namespace(company=[], all_unconfirmed=True))
+    assert "Nothing to confirm" in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="--all-unconfirmed"):
+        auto_apply.cmd_sponsor_confirm(argparse.Namespace(company=[], all_unconfirmed=False))
