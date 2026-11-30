@@ -154,6 +154,8 @@ def sponsor_report(jobs, results, dry_run, n=15):
     if any(r["match"] == "no_db" for r in results):
         print("WARNING: data/sponsors.json not built (bash scripts/build_sponsors.sh): "
               "no sponsor tiers, nothing flagged")
+    for w in sponsors.health():
+        print(w)
     print("sponsor tiers, jobs (companies): " + ", ".join(
         f"{t} {per_job.get(t, 0)} ({tiers.get(t, 0)})" for t in (*sponsors.TIERS, "deny")))
     if dry_run:

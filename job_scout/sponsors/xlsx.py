@@ -60,6 +60,105 @@ def _first_sheet(z):
     return "xl/worksheets/sheet1.xml" if "xl/worksheets/sheet1.xml" in names else names[0]
 
 
+def _letters(i):
+    """0 -> "A", 25 -> "Z", 26 -> "AA" (the inverse of _col)."""
+    out, i = "", i + 1
+    while i:
+        i, r = divmod(i - 1, 26)
+        out = chr(65 + r) + out
+    return out
+
+
+def _raw_value(attrs, inner, ss):
+    if b't="inlineStr"' in attrs:
+        return "".join(t.decode() for t in re.findall(rb"<t[^>]*>([^<]*)</t>", inner))
+    v = re.search(rb"<v>([^<]*)</v>", inner)
+    if not v:
+        return ""
+    if b't="s"' in attrs:
+        return ss[int(v.group(1))]
+    return v.group(1).decode()
+
+
+_ANY_CELL = re.compile(rb'<c r="([A-Z]+)\d+"([^>]*?)(?<!/)>(.*?)</c>', re.S)
+
+
+def _shared_strings_upto(z, n):
+    """The first n+1 shared strings (stops reading there)."""
+    out = []
+    if n < 0 or "xl/sharedStrings.xml" not in z.namelist():
+        return out
+    with z.open("xl/sharedStrings.xml") as f:
+        for _, el in ET.iterparse(f):
+            if el.tag == NS + "si":
+                out.append(_text(el))
+                el.clear()
+                if len(out) > n:
+                    break
+    return out
+
+
+def _fast_header(z, sheet):
+    """The first row from the raw XML, reading only the shared strings it
+    uses (headers come first there); None if the XML isn't in the usual form."""
+    with z.open(sheet) as f:
+        head = b""
+        while b"</row>" not in head:
+            block = f.read(1 << 16)
+            if not block:
+                return None
+            head += block
+    row = head[:head.index(b"</row>")]
+    cells = [(_col(m.group(1).decode()), m.group(2), m.group(3)) for m in _ANY_CELL.finditer(row)]
+    if not cells:
+        return None
+    idx = [int(v.group(1)) for _, a, inner in cells if b't="s"' in a
+           for v in [re.search(rb"<v>([^<]*)</v>", inner)] if v]
+    ss = _shared_strings_upto(z, max(idx, default=-1))
+    vals = {c: _raw_value(a, inner, ss).strip() for c, a, inner in cells}
+    return [vals.get(i, "") for i in range(max(vals) + 1)]
+
+
+def scan_dates(path, column, chunk=1 << 22):
+    """(header, latest date in `column` or None), read fast: a regex over the
+    sheet XML for that column's cells instead of parsing every cell, so a
+    500 MB DOL sheet takes seconds. Used to order files by the period they
+    cover. The date is also None when the sheet XML isn't in the usual form
+    (prefixed tags): the caller then reads the column the slow way."""
+    with zipfile.ZipFile(path) as z:
+        sheet = _first_sheet(z)
+        header = _fast_header(z, sheet)
+        if header is None:
+            rows = iter_rows(path)
+            header = next(rows)
+            rows.close()
+            return header, None
+        if column not in header:
+            return header, None
+        cell = re.compile(rb'<c r="' + _letters(header.index(column)).encode() + rb'\d+"([^>]*?)(?<!/)>(.*?)</c>',
+                          re.S)
+        best, tail, ss = None, b"", None
+        with z.open(sheet) as f:
+            while True:
+                block = f.read(chunk)
+                buf = tail + block
+                cut = buf.rfind(b"</row>")
+                if block and cut < 0:
+                    tail = buf
+                    continue
+                end = cut + len(b"</row>") if block else len(buf)
+                for m in cell.finditer(buf, 0, end):
+                    if b't="s"' in m.group(1) and ss is None:
+                        ss = _shared_strings(z)  # dates stored as text: rare, load the strings only then
+                    d = excel_date(_raw_value(m.group(1), m.group(2), ss or []))
+                    if d and (best is None or d > best):
+                        best = d
+                tail = buf[end:]
+                if not block:
+                    break
+    return header, best
+
+
 def iter_rows(path, columns=None):
     """Yield the header row (a list), then each data row as {header: value}
     (only `columns`, if given). Values are strings; empty cells are ""."""

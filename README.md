@@ -176,7 +176,14 @@ companies by `SPONSOR_POLICY` and screens the strongest sponsors first.
    the yearly CSV files go in `data/sponsor_raw/uscis/`.
 3. `bash scripts/build_sponsors.sh`. Stdlib only; about 20 s per DOL file.
    It prints each file's columns, the top 30 employers by tech LCAs, and the
-   rows it couldn't parse.
+   rows it couldn't parse. Files are read newest data first, by the latest
+   decision date inside each file (not its name), so a case listed in two
+   quarters keeps its latest status. It stops if a file has no `CASE_NUMBER`
+   column (needed to count such a case once).
+
+`discover` and `review` warn when `sponsors.json` is more than 120 days old
+(time to add the next quarter), and when `/usr/share/dict/words` is missing
+(the `⚠ match unconfirmed` check below needs it).
 
 **Tiers** (thresholds in `.env`):
 - `strong`: in the same window, the latest 2 fiscal years of USCIS data

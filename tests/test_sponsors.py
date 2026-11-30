@@ -48,7 +48,7 @@ def make_xlsx(path, rows):
 
 DOL_HEADER = ["CASE_NUMBER", "CASE_STATUS", "DECISION_DATE", "VISA_CLASS", "SOC_CODE", "EMPLOYER_NAME",
               "TRADE_NAME_DBA", "EMPLOYER_FEIN", "PW_WAGE_LEVEL", "JOB_TITLE", "WORKSITE_CITY", "WORKSITE_STATE"]
-# 46295 = 2026-09-30, 46200 = 2026-06-26
+# 46295 = 2026-09-30, 46200 = 2026-06-27
 DOL_ROWS = [
     ["I-1", "Certified", 46295, "H-1B", "15-1252.00", "Globex, Inc.", "", "11-1111111", "I",
      "Software Engineer", "SPRINGFIELD", "il"],
@@ -143,6 +143,36 @@ def test_builder_counts_a_case_once_across_quarters_with_newest_status(tmp_path)
     g = db["globex"]
     assert (g["lca_total"], g["lca_withdrawn"], g["lca_tech"]) == (1, 1, 1)
     assert db["_meta"]["rows"]["LCA_FY2026_Q1.xlsx"]["duplicate_case"] == 1
+
+
+def test_builder_orders_files_by_data_period_not_name(tmp_path, capsys):
+    # the file NAMED like the older quarter holds the newer data: its status wins
+    old = ["I-1", "Certified", 46200, "H-1B", "15-1252.00", "Globex, Inc.", "", "11-1111111", "I"]
+    new = ["I-1", "Certified - Withdrawn", 46295, "H-1B", "15-1252.00", "Globex, Inc.", "", "11-1111111", "I"]
+    make_xlsx(tmp_path / "LCA_FY2026_Q4.xlsx", [DOL_HEADER, old])
+    make_xlsx(tmp_path / "LCA_FY2026_Q3.xlsx", [DOL_HEADER, new])
+    db, _ = build_db.build([tmp_path / "LCA_FY2026_Q4.xlsx", tmp_path / "LCA_FY2026_Q3.xlsx"], [])
+    g = db["globex"]
+    assert (g["lca_total"], g["lca_withdrawn"]) == (0, 1)
+    assert db["_meta"]["dol_order"] == [["LCA_FY2026_Q3.xlsx", "2026-09-30"], ["LCA_FY2026_Q4.xlsx", "2026-06-27"]]
+    assert db["_meta"]["rows"]["LCA_FY2026_Q4.xlsx"]["duplicate_case"] == 1
+    assert "newest data first: LCA_FY2026_Q3.xlsx (to 2026-09-30)" in capsys.readouterr().out
+
+
+def test_scan_dates_reads_one_column_fast(tmp_path):
+    make_xlsx(tmp_path / "lca.xlsx", [DOL_HEADER] + DOL_ROWS)
+    header, latest = xlsx.scan_dates(tmp_path / "lca.xlsx", "DECISION_DATE")
+    assert header[:3] == ["CASE_NUMBER", "CASE_STATUS", "DECISION_DATE"] and latest == "2026-09-30"
+    assert xlsx.scan_dates(tmp_path / "lca.xlsx", "NO_SUCH")[1] is None
+    assert [xlsx._letters(i) for i in (0, 25, 26, 97)] == ["A", "Z", "AA", "CT"]
+    assert all(xlsx._col(xlsx._letters(i)) == i for i in range(200))
+
+
+def test_builder_stops_without_case_number(tmp_path):
+    header = [h for h in DOL_HEADER if h != "CASE_NUMBER"]
+    make_xlsx(tmp_path / "nocase.xlsx", [header, DOL_ROWS[0][1:]])
+    with pytest.raises(SystemExit, match=r"nocase.xlsx: missing required column\(s\) \['CASE_NUMBER'\]"):
+        build_db.build([tmp_path / "nocase.xlsx"], [])
 
 
 def test_fiscal_year():
@@ -309,6 +339,27 @@ def test_trend_needs_two_full_fiscal_years():
     db = L.DB(data, aliases={})
     r = look(db, "Falling")
     assert r["flags"] == [] and "tech LCA 120 (FY25=120; FY26 partial, not counted)" in r["evidence"]
+
+
+def test_health_warns_on_old_data_and_missing_word_list(monkeypatch, tmp_path):
+    import datetime as dt
+    words = tmp_path / "words"
+    words.write_text("lantern\n")
+    monkeypatch.setattr(L, "WORDS_FILE", words)
+    L._common_words.cache_clear()
+    data = json.loads(json.dumps(DATA))
+    data["_meta"]["build_date"] = "2026-07-01"
+    db = L.DB(data, aliases={})
+    try:
+        assert L.health(db, dt.date(2026, 10, 29)) == []                 # 120 days: still fine
+        (w,) = L.health(db, dt.date(2026, 10, 30))
+        assert "121 days old (built 2026-07-01; over 120)" in w and "build_sponsors.sh" in w
+        monkeypatch.setattr(L, "WORDS_FILE", tmp_path / "missing")
+        L._common_words.cache_clear()
+        (w,) = L.health(db, dt.date(2026, 7, 2))
+        assert "missing" in w and L.UNCONFIRMED in w
+    finally:
+        L._common_words.cache_clear()
 
 
 def test_common_word(monkeypatch, tmp_path):

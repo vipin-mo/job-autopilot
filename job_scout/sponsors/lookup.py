@@ -34,6 +34,7 @@ under half the tech LCAs of the one before, which had at least 10.
 
 Stdlib only.
 """
+import datetime as dt
 import difflib
 import functools
 import json
@@ -75,6 +76,7 @@ DECLINE_FLAG, DECLINE_RATIO, DECLINE_MIN = "h1b_declining", 0.5, 10
 # like "Lantern" or "Harbor" whose match is not exact.
 WORDS_FILE = Path("/usr/share/dict/words")
 EVERIFY_VALUES = ("yes", "no", "unknown")
+STALE_DAYS = 120  # DOL publishes a new quarter about every 90 days
 
 
 def policy():
@@ -353,6 +355,29 @@ def common_word(company):
         return None
     k = normalize(split_dba(company or "")[0])
     return " " not in k and k in words
+
+
+def health(db=None, today=None, path=None):
+    """Warnings about the data the sponsor check relies on (empty if all is
+    well): sponsors.json older than STALE_DAYS, and no system word list (the
+    "match unconfirmed" warning needs it). A missing sponsors.json is
+    reported by its callers."""
+    path = Path(path or DB_PATH)
+    db = load_db(path) if db is None else db
+    today = today or dt.date.today()
+    out = []
+    if db is not None:
+        try:
+            built = dt.date.fromisoformat(db.meta["build_date"])
+        except (KeyError, TypeError, ValueError):
+            built = dt.date.fromtimestamp(path.stat().st_mtime) if path.exists() else None
+        if built and (today - built).days > STALE_DAYS:
+            out.append(f"WARNING: {path.name} is {(today - built).days} days old (built {built}; over "
+                       f"{STALE_DAYS}): download the newest DOL / USCIS files and run bash scripts/build_sponsors.sh")
+    if not _common_words():
+        out.append(f"WARNING: {WORDS_FILE} is missing or empty: the '{UNCONFIRMED}' warning for one-word "
+                   "company names is off")
+    return out
 
 
 def lookup(company, db=None, overrides=None):

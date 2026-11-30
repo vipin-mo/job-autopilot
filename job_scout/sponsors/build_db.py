@@ -23,7 +23,8 @@ Per employer:
                        (new hires, including change of status from F-1)
   last_seen       latest LCA decision date
 An LCA (CASE_NUMBER) found in several quarterly files counts once, with
-the status from the newest file. DOL name variants that share a FEIN are one employer, except a legal name
+the status from the newest file (newest by the latest DECISION_DATE inside
+it, not by file name). DOL name variants that share a FEIN are one employer, except a legal name
 that is another FEIN's main name (a filing under the wrong FEIN): those
 filings move to that employer. Names with no letters (an industry code
 typed into the trade-name field) are dropped. USCIS rows join an
@@ -52,8 +53,11 @@ from sponsors import xlsx  # noqa: E402
 RAW = DATA_DIR / "sponsor_raw"
 OUT = DATA_DIR / "sponsors.json"
 
-DOL_REQUIRED = ("CASE_STATUS", "VISA_CLASS", "DECISION_DATE", "EMPLOYER_NAME", "EMPLOYER_FEIN", "SOC_CODE")
-DOL_OPTIONAL = ("TRADE_NAME_DBA", "PW_WAGE_LEVEL", "CASE_NUMBER", "JOB_TITLE", "WORKSITE_CITY", "WORKSITE_STATE")
+# CASE_NUMBER is required: without it a case listed in two quarterly files
+# would be counted twice
+DOL_REQUIRED = ("CASE_NUMBER", "CASE_STATUS", "VISA_CLASS", "DECISION_DATE", "EMPLOYER_NAME", "EMPLOYER_FEIN",
+                "SOC_CODE")
+DOL_OPTIONAL = ("TRADE_NAME_DBA", "PW_WAGE_LEVEL", "JOB_TITLE", "WORKSITE_CITY", "WORKSITE_STATE")
 USCIS_COLS = {"fy": "Fiscal Year", "name": "Employer (Petitioner) Name", "tax": "Tax ID",
               "approved": "New Employment Approval", "denied": "New Employment Denial"}
 USCIS_NAICS = "Industry (NAICS) Code"
@@ -231,6 +235,8 @@ def read_dol(path, groups, fails, stats, limit=None, show=3, seen_cases=None, qu
             continue
         st["rows"] += 1
         case = (r.get("CASE_NUMBER") or "").strip()
+        if not case:
+            st["no_case_number"] += 1  # kept, but can't be checked for duplicates
         if case and seen_cases is not None:
             if case in seen_cases:  # same LCA in an earlier-read (newer) file
                 st["duplicate_case"] += 1
@@ -421,11 +427,33 @@ def read_uscis(path, db, fails, stats, uscis_only, show=3):
         print(f"   sample {i}: " + json.dumps(s, ensure_ascii=False))
 
 
+def dol_periods(dol_files):
+    """{file: latest DECISION_DATE in it}: the data period each file covers,
+    whatever it is called. Stops at once if a file lacks a required column."""
+    out = {}
+    for p in dol_files:
+        header, latest = xlsx.scan_dates(p, "DECISION_DATE")
+        missing = [c for c in DOL_REQUIRED if c not in header]
+        if missing:
+            raise SystemExit(f"{p.name}: missing required column(s) {missing}; columns are {header}")
+        if latest is None:  # unusual sheet XML: read the column the slow way
+            rows = xlsx.iter_rows(p, columns={"DECISION_DATE"})
+            next(rows)
+            latest = max((d for d in (xlsx.excel_date(r["DECISION_DATE"]) for r in rows) if d), default=None)
+        out[p] = latest
+    return out
+
+
 def build(dol_files, uscis_files, limit=None):
     groups, fails, stats, seen_cases, quarters = {}, Failures(), {}, set(), set()
-    # newest file first: a case listed in two quarters (its status changed)
-    # is counted once, with its latest status
-    for p in sorted(dol_files, key=lambda x: x.name, reverse=True):
+    # newest data first, by the latest decision date inside each file (not
+    # its name): a case listed in two quarters (its status changed) is
+    # counted once, with its latest status
+    periods = dol_periods(dol_files)
+    order = sorted(dol_files, key=lambda x: (periods[x] or "", x.name), reverse=True)
+    if order:
+        print("DOL files, newest data first: " + ", ".join(f"{p.name} (to {periods[p]})" for p in order))
+    for p in order:
         read_dol(p, groups, fails, stats, limit=limit, seen_cases=seen_cases, quarters=quarters)
     db, uscis_only = merge_by_name(resolve_fein_groups(groups, stats)), set()
     for p in uscis_files:
@@ -435,6 +463,7 @@ def build(dol_files, uscis_files, limit=None):
     out["_meta"] = {
         "build_date": dt.date.today().isoformat(),
         "sources": [p.name for p in list(dol_files) + list(uscis_files)],
+        "dol_order": [[p.name, periods[p]] for p in order],
         "rows": {k: dict(v) for k, v in stats.items()},
         "employers": len(db),
         "uscis_fys": fys,

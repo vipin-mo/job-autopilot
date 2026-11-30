@@ -159,6 +159,8 @@ def parse_numbers(tokens, n):
 def cmd_review(args):
     queue, approvals, log = load(TO_APPLY, []), load(APPROVALS, {}), load(APPLY_LOG, [])
     todo = undecided(queue, approvals, log)
+    for w in sponsors.health():
+        print(w)
     lines = [f"{i:>3}. {describe(j, sponsor=True)}\n     {j['url']}" for i, j in enumerate(todo, 1)]
     print("\n".join(lines) or "Nothing awaiting a decision.")
     if args.write:
