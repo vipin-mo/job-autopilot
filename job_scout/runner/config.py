@@ -13,21 +13,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "job_scout"))
 import paths  # noqa: E402
-ENV_FILE = Path(os.environ.get("RUNNER_ENV_FILE", ROOT / ".env"))
+ENV_FILE = paths.ENV_FILE
 
 
 def _load_env_file(path):
-    if not path.exists():
-        return
-    for line in path.read_text().splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        k, _, v = line.partition("=")
-        v = v.strip()
-        if len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"":
-            v = v[1:-1]
-        os.environ.setdefault(k.strip(), v)
+    # the shell's own environment wins over .env (setdefault)
+    for k, v in paths.read_env_file(path).items():
+        os.environ.setdefault(k, v)
 
 
 _load_env_file(ENV_FILE)

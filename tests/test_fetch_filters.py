@@ -178,3 +178,100 @@ def test_report_lists_drops_by_company(monkeypatch, tmp_path, capsys):
     assert f"tracker o: 1 (-2 {US}, -1 older than limit)" in out
     assert f"{US} drops by company: RTX (2)" in out
     assert not (tmp_path / "seen.json").exists()   # nothing dropped is marked seen
+
+
+# --- bad company names (vanshb03 lists some companies as a UUID) -----------
+
+@pytest.mark.parametrize("name,bad", [
+    ("F7d8749a 72d6 407c Bf98 292ea630c73a", True), ("f7d8749a-72d6-407c-bf98-292ea630c73a", True),
+    ("", True), ("   ", True), ("12345", True), ("https://acme.com", True), ("www.acme.com", True),
+    ("[Acme](https://acme.com)", True), ("\U0001F525 Acme", True), ("↳", True),
+    ("Acme", False), ("3M", False), ("1Password", False), ("&pizza", False), ("Acme Labs, Inc.", False),
+    ("Deadbeef", False),
+])
+def test_bad_company_name(name, bad):
+    assert F.bad_company_name(name) is bad
+
+
+class _Resp:
+    def __init__(self, url):
+        self.url = url
+
+    def geturl(self):
+        return self.url
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+@pytest.mark.parametrize("final,want", [
+    ("https://jobs.ashbyhq.com/globex/e4ac2482-6da7-4ab9-bab8-7bccbf3f6ae7", "Globex"),
+    ("https://job-boards.greenhouse.io/initech-labs/jobs/123", "Initech Labs"),
+    ("https://jobs.lever.co/hooli/abc", "Hooli"),
+    ("https://acme.wd5.myworkdayjobs.com/en-US/careers/job/1", "Acme"),
+    ("https://careers.example.com/job/1", ""),          # not an ATS: can't tell
+])
+def test_company_from_link(monkeypatch, final, want):
+    monkeypatch.setattr(F.urllib.request, "urlopen", lambda req, timeout=10: _Resp(final))
+    assert F.company_from_link("https://short.example/1p5") == want
+
+
+def test_uuid_company_row_gets_real_name(monkeypatch):
+    """The fake row copies the bad vanshb03 row; its short link ends on Ashby."""
+    monkeypatch.setattr(F, "NOT_US_PERSON", True)
+    row = ("| **F7d8749a 72d6 407c Bf98 292ea630c73a** | New Grad 2027: Engineer I, Software - Perception "
+           "| Washington, DC | <a href=\"https://short.example/1p5\"><img src=\"x.png\" alt=\"Apply\"></a> | Nov 09 |")
+    bad_link = row.replace("1p5", "zzz").replace("Perception", "Autonomy")
+    page = VANSH_LEGEND + row + "\n" + bad_link + "\n"
+    monkeypatch.setattr(F, "get", lambda url, timeout=20: page)
+    monkeypatch.setattr(F, "company_from_link", lambda url: "Globex" if url.endswith("1p5") else "")
+    jobs = F.fetch_tracker("https://example.com/o/r/README.md")
+    assert [(j["company"], j["red_flags"]) for j in jobs] == [
+        ("Globex", []), ("F7d8749a 72d6 407c Bf98 292ea630c73a", ["company_name_unclear"])]
+
+
+# --- citizenship / clearance in the title ------------------------------------
+
+@pytest.mark.parametrize("title", [
+    "Software Engineer - U.S. Citizen", "Software Engineer (US Citizenship Required)",
+    "Cloud Engineer, Citizenship Required", "DevOps Engineer - Clearance Required",
+    "Software Engineer (TS/SCI)", "Junior Developer - Active Secret Clearance",
+    "Software Engineer I - Public Trust", "ML Engineer (U.S. Person)", "Software Engineer, US Persons only",
+])
+def test_citizenship_titles(title):
+    assert F.CITIZEN_TITLE.search(title)
+
+
+@pytest.mark.parametrize("title", ["Software Engineer, New Grad", "Customer Engineer, Public Sector",
+                                   "Security Engineer", "Engineer I, Trust & Safety"])
+def test_ordinary_titles_not_citizenship(title):
+    assert not F.CITIZEN_TITLE.search(title)
+
+
+def test_citizenship_title_drop_or_flag(monkeypatch):
+    job = {"company": "Acme", "title": "Software Engineer (TS/SCI)", "red_flags": []}
+    monkeypatch.setattr(F, "NOT_US_PERSON", True)
+    assert not F.citizenship_in_title(dict(job)) and F.DROPPED == [("citizen_title", "Acme")]
+    monkeypatch.setattr(F, "NOT_US_PERSON", False)
+    j = dict(job)
+    assert F.citizenship_in_title(j) and j["red_flags"] == ["us_citizen_only"]
+
+
+def test_report_counts_citizenship_titles(monkeypatch, tmp_path, capsys):
+    import manual_only
+    monkeypatch.setattr(F, "NOT_US_PERSON", True)
+    monkeypatch.setattr(F, "OUT_DIR", tmp_path / "raw")
+    monkeypatch.setattr(manual_only, "STORE", tmp_path / "m.json")
+    monkeypatch.setattr(manual_only, "REPORT", tmp_path / "m.md")
+    monkeypatch.setattr(F, "CFG", {"tracker_pages": ["https://example.com/o/r/README.md"]})
+    monkeypatch.setattr(F, "JOBRIGHT_SESSION", tmp_path / "none")
+    page = VANSH_LEGEND + OK.format(d="Nov 26") + "\n" + \
+        OK.format(d="Nov 26").replace("New Grad", "New Grad - Clearance Required").replace("acme", "acme2") + "\n"
+    monkeypatch.setattr(F, "get", lambda url, timeout=20: page)
+    F.main()
+    out = capsys.readouterr().out
+    assert "tracker o: 1 (-1 citizenship/clearance in title)" in out
+    assert "citizenship-in-title drops by company: Acme (1)" in out

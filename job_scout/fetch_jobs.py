@@ -30,6 +30,15 @@ import manual_only
 import paths
 import seen_store
 
+# Settings from .env, parsed the same way as the runner's config.py (the
+# shell's environment wins), so a standalone run and a run from discover
+# use the same limits. Only the settings read here are loaded: passwords
+# and tokens in .env never enter this process.
+FETCH_SETTINGS = ("MAX_POSTING_AGE_DAYS", "MAX_POSTING_AGE_DAYS_BOARDS")
+for _k, _v in paths.read_env_file().items():
+    if _k in FETCH_SETTINGS:
+        os.environ.setdefault(_k, _v)
+
 CFG = paths.search_config()
 OUT_DIR = paths.DATA_DIR / "raw"
 MAX_YEARS = CFG.get("max_years_experience", 3)
@@ -115,6 +124,71 @@ def citizenship_check(row_text, company, flags, legend_says_citizen):
         DROPPED.append(("us_citizen_only", company))
         return None
     return flags + ["us_citizen_only"]
+
+
+# citizenship / clearance stated in the title itself; same rule as 🇺🇸 rows
+CITIZEN_TITLE = re.compile(r"(?i)\bU\.?S\.? citizen|\bUS citizenship|citizenship required|clearance required|"
+                           r"\bTS/SCI\b|secret clearance|public trust|\bU\.?S\.? persons?\b")
+
+
+def citizenship_in_title(job):
+    """False = drop (title requires U.S. citizenship / clearance and you're
+    not a U.S. person); else True, with "us_citizen_only" added if it does."""
+    if not CITIZEN_TITLE.search(job.get("title") or ""):
+        return True
+    if NOT_US_PERSON:
+        DROPPED.append(("citizen_title", job.get("company", "")))
+        return False
+    job["red_flags"] = sorted(set((job.get("red_flags") or []) + ["us_citizen_only"]))
+    return True
+
+
+UUID_ISH = re.compile(r"[0-9a-f]{8}[\s-]?[0-9a-f]{4}[\s-]?[0-9a-f]{4}[\s-]?[0-9a-f]{4}[\s-]?[0-9a-f]{12}", re.I)
+
+
+def bad_company_name(name):
+    """A tracker company cell that isn't a name: empty, a UUID (vanshb03
+    sometimes lists "F7d8749a 72d6 407c ..."), only digits, a link, or
+    starting with an emoji/symbol."""
+    n = (name or "").strip()
+    if not n or n.isdigit() or UUID_ISH.fullmatch(n):
+        return True
+    if re.match(r"(?i)(https?:|www\.|\[|<a\b)", n):
+        return True
+    return not (n[0].isalnum() or n[0] in "&('\"")
+
+
+SLUG_ATS = ("greenhouse", "ashby", "lever")
+
+
+def company_from_link(url, timeout=10):
+    """The company behind a tracker apply link, from the ATS it ends up on
+    (one request; follows the tracker's short-link redirect):
+    jobs.ashbyhq.com/shield/... -> "Shield". "" when it can't tell."""
+    try:
+        req = urllib.request.Request(url, headers=UA)
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            final = r.geturl()
+    except Exception:  # noqa: BLE001 — unknown, not fatal
+        return ""
+    ats = ats_hosts.ats_for(final)
+    slug = ""
+    if ats in SLUG_ATS:
+        m = re.match(r"https://[^/]+/(?:embed/job_app\?for=)?([\w-]+)", final)
+        slug = m.group(1) if m else ""
+    elif ats == "workday":
+        slug = ats_hosts.workday_tenant(final) or ""
+    if not slug or slug in ("jobs", "embed"):
+        return ""
+    return CFG.get("company_names", {}).get(slug) or slug.replace("-", " ").title()
+
+
+def fix_company(company, link):
+    """(company, extra red flags) for a tracker row."""
+    if not bad_company_name(company):
+        return company, []
+    real = company_from_link(link) if link.startswith("https://") else ""
+    return (real, []) if real else (company.strip() or "(unknown company)", ["company_name_unclear"])
 
 
 def iso_day(s):
@@ -401,10 +475,13 @@ def fetch_tracker(url):
         title = clean_cell(title_cell)
         loc = strip_tags(loc)
         posted = tracker_day(cells[date_col]) if date_col is not None and date_col < len(cells) else ""
-        if company and title and keep(title, loc, company) and not too_old(posted, MAX_AGE, company):
+        if title and keep(title, loc, company) and not too_old(posted, MAX_AGE, company):
+            company, fixed = fix_company(company, link)
+            if manual_only.company_matches(company, EXCLUDED_COMPANIES):
+                continue
             # 🛂 / 🇺🇸 may sit in their own column rather than the title cell — scan the row
             h1b = sponsorship_from_text(line)
-            flags = citizenship_check(line, company, red_flags_for(h1b), citizen)
+            flags = citizenship_check(line, company, red_flags_for(h1b) + fixed, citizen)
             if flags is None:
                 continue
             out.append({"source": "tracker", "company": company, "title": title,
@@ -448,10 +525,13 @@ def fetch_html_table(url):
         m = HTML_LINK.search(cells[3])
         link = m.group(1) if m else ""
         posted = tracker_day(cells[date_col]) if date_col is not None and date_col < len(cells) else ""
-        if company and title and link and keep(title, loc, company) and not too_old(posted, MAX_AGE, company):
+        if title and link and keep(title, loc, company) and not too_old(posted, MAX_AGE, company):
+            company, fixed = fix_company(company, link)
+            if manual_only.company_matches(company, EXCLUDED_COMPANIES):
+                continue
             # 🛂 / 🇺🇸 may sit in their own column rather than the title cell — scan the row
             h1b = sponsorship_from_text(row)
-            flags = citizenship_check(row, company, red_flags_for(h1b), citizen)
+            flags = citizenship_check(row, company, red_flags_for(h1b) + fixed, citizen)
             if flags is None:
                 continue
             out.append({"source": "html_table", "company": company, "title": title,
@@ -463,6 +543,7 @@ def fetch_html_table(url):
 def _drop_note(dropped):
     c = Counter(r for r, _ in dropped)
     parts = [f"-{c['us_citizen_only']} \U0001F1FA\U0001F1F8" if c["us_citizen_only"] else "",
+             f"-{c['citizen_title']} citizenship/clearance in title" if c["citizen_title"] else "",
              f"-{c['too_old']} older than limit" if c["too_old"] else ""]
     parts = [x for x in parts if x]
     return f" ({', '.join(parts)})" if parts else ""
@@ -481,6 +562,7 @@ def main():
         except Exception as e:  # noqa: BLE001 — one source failing never stops the rest
             report.append(f"{label}: FAILED ({e}){hint}")
             return
+        got = [j for j in got if citizenship_in_title(j)]
         results += got
         report.append(f"{label}: {len(got)}{_drop_note(DROPPED[before:])}")
 
@@ -502,11 +584,13 @@ def main():
 
     by_reason = Counter(r for r, _ in DROPPED)
     report.append(f"filters: dropped {by_reason['us_citizen_only']} requiring U.S. citizenship (\U0001F1FA\U0001F1F8), "
+                  f"{by_reason['citizen_title']} with citizenship/clearance in the title, "
                   f"{by_reason['too_old']} older than {MAX_AGE_BOARDS}d (your boards) / {MAX_AGE}d (trackers, Jobright); "
                   "age-dropped jobs are not marked seen, so a repost can come back")
-    citizen = Counter(c for r, c in DROPPED if r == "us_citizen_only")
-    if citizen:
-        report.append("\U0001F1FA\U0001F1F8 drops by company: " + ", ".join(f"{c} ({n})" for c, n in citizen.most_common()))
+    for reason, label in (("us_citizen_only", "\U0001F1FA\U0001F1F8 drops"), ("citizen_title", "citizenship-in-title drops")):
+        by_co = Counter(c for r, c in DROPPED if r == reason)
+        if by_co:
+            report.append(f"{label} by company: " + ", ".join(f"{c} ({n})" for c, n in by_co.most_common()))
 
     # dedupe by url (or company+title when url missing)
     seen_keys, deduped = set(), []
