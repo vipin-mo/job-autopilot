@@ -21,6 +21,7 @@ from playwright.sync_api import sync_playwright
 from . import adapters, answerer, banned_claims, config, form, gmail, workday
 import ats_hosts  # noqa: E402 — on sys.path via config
 import needs_you  # noqa: E402
+from sponsors import lookup as sponsors  # noqa: E402
 
 NEEDS_SPONSOR = str(config.paths.profile()["work_auth"].get("needs_sponsorship", "No")).lower() == "yes"
 
@@ -162,6 +163,8 @@ def apply_one(page, job, run_dir, dry):
 
     if NEEDS_SPONSOR and "no_sponsorship" in (job.get("red_flags") or []):
         return skip(job["url"], "queue flag: no_sponsorship", dry)
+    if NEEDS_SPONSOR and sponsors.denied(job["company"]):  # deny added after approval
+        return skip(job["url"], "sponsor override: deny", dry)
     page.goto(job["url"], wait_until="domcontentloaded", timeout=60000)
     page.wait_for_timeout(3000)
     text = form.page_text(page, 30000)

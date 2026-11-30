@@ -614,8 +614,8 @@ def main():
 
     # manual-only companies (you apply by hand): listed in data/manual_only.md,
     # never written to latest.json, so they can't reach the queue
-    manual = [r for r in deduped if manual_only.company_matches(r["company"], MANUAL_ONLY)]
-    deduped = [r for r in deduped if not manual_only.company_matches(r["company"], MANUAL_ONLY)]
+    manual = [r for r in deduped if manual_only.matches_any(r["company"], MANUAL_ONLY)]
+    deduped = [r for r in deduped if not manual_only.matches_any(r["company"], MANUAL_ONLY)]
     listed = manual_only.load()
     new_manual = manual_only.add_found(manual, listed)
     manual_only.save(listed)

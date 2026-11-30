@@ -1,0 +1,324 @@
+"""H-1B sponsor history: builder (DOL xlsx + USCIS tsv), lookup matching,
+tiers, SPONSOR_POLICY gate, overrides, and the discover/auto_apply hooks.
+All employers, FEINs and counts are made up."""
+import json
+import zipfile
+from xml.sax.saxutils import escape
+
+import pytest
+
+import auto_apply
+from sponsors import build_db, lookup as L, xlsx
+from job_scout.runner import discover
+
+NO_OV = {"allow": [], "deny": [], "everify": {}}
+
+
+# ---------------------------------------------------------------- builder
+
+def _col(i):
+    s = ""
+    i += 1
+    while i:
+        i, r = divmod(i - 1, 26)
+        s = chr(65 + r) + s
+    return s
+
+
+def make_xlsx(path, rows):
+    """A minimal workbook: strings inline, numbers as <v>, plus a styled blank row."""
+    out = []
+    for r, row in enumerate(rows, 1):
+        cells = []
+        for c, v in enumerate(row):
+            ref = f"{_col(c)}{r}"
+            if isinstance(v, (int, float)):
+                cells.append(f'<c r="{ref}"><v>{v}</v></c>')
+            elif v != "":
+                cells.append(f'<c r="{ref}" t="inlineStr"><is><t>{escape(v)}</t></is></c>')
+        out.append(f'<row r="{r}">{"".join(cells)}</row>')
+    n = len(rows) + 1
+    out.append(f'<row r="{n}"><c r="A{n}" s="1"/><c r="C{n}" s="1"/></row>')
+    sheet = ('<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/'
+             'spreadsheetml/2006/main"><sheetData>' + "".join(out) + "</sheetData></worksheet>")
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("xl/worksheets/sheet1.xml", sheet)
+
+
+DOL_HEADER = ["CASE_NUMBER", "CASE_STATUS", "DECISION_DATE", "VISA_CLASS", "SOC_CODE", "EMPLOYER_NAME",
+              "TRADE_NAME_DBA", "EMPLOYER_FEIN", "PW_WAGE_LEVEL"]
+# 46295 = 2026-09-30, 46200 = 2026-06-26
+DOL_ROWS = [
+    ["I-1", "Certified", 46295, "H-1B", "15-1252.00", "Globex, Inc.", "", "11-1111111", "I"],
+    ["I-2", "Certified", 46200, "H-1B", "15-1252.00", "Globex Inc", "", "11-1111111", "III"],
+    ["I-3", "Certified", 46200, "H-1B", "13-1111.00", "Globex Web Services LLC", "", "11-1111111", "II"],
+    ["I-4", "Certified - Withdrawn", 46200, "H-1B", "15-1252.00", "Globex, Inc.", "", "11-1111111", "I"],
+    ["I-5", "Denied", 46200, "H-1B", "15-1252.00", "Globex, Inc.", "", "11-1111111", "I"],
+    ["I-6", "Certified", 46200, "E-3 Australian", "15-1252.00", "Globex, Inc.", "", "11-1111111", "I"],
+    ["I-7", "Certified", 46200, "H-1B", "15-1211.00", "Initech LLC", "Initech Cloud", "22-2222222", "II"],
+    ["I-8", "Certified", "not a date", "H-1B", "15-1211.00", "Initech LLC", "", "22-2222222", "IV"],
+    ["I-9", "Certified", 46200, "H-1B", "15-1211.00", "", "", "33-3333333", "I"],
+]
+
+
+def write_uscis(path, rows):
+    header = ["Line by line", "Fiscal Year    ", "Employer (Petitioner) Name", "Tax ID", "Industry (NAICS) Code",
+              "New Employment Approval", "New Employment Denial", "Continuation Approval"]
+    text = "\n".join("\t".join(map(str, r)) for r in [header] + rows) + "\n"
+    path.write_text(text, encoding="utf-16")
+
+
+@pytest.fixture
+def built(tmp_path):
+    make_xlsx(tmp_path / "lca.xlsx", [DOL_HEADER] + DOL_ROWS)
+    write_uscis(tmp_path / "u2025.csv", [
+        [1, 2025, "GLOBEX INC", "1111", "54", 3, 1, 9],
+        [2, 2025, "HOOLI LLC", "4444", "54", 2, 0, 0],
+        [3, 2025, "", "5555", "54", 1, 0, 0],
+    ])
+    write_uscis(tmp_path / "u2026.csv", [
+        [1, 2026, "GLOBEX, INC.", "1111", "54", 4, 0, 0],
+        [2, 2026, "HOOLI LLC DBA HOOLI SEARCH", "4444", "54", 1, 0, 0],
+    ])
+    db, fails = build_db.build([tmp_path / "lca.xlsx"], [tmp_path / "u2025.csv", tmp_path / "u2026.csv"])
+    return db, fails
+
+
+def test_xlsx_reader_streams_rows_and_dates(tmp_path):
+    make_xlsx(tmp_path / "a.xlsx", [["A", "B"], ["x", 46295], ["", 1]])
+    rows = xlsx.iter_rows(tmp_path / "a.xlsx")
+    assert next(rows) == ["A", "B"]
+    assert list(rows) == [{"A": "x", "B": "46295"}, {"A": "", "B": "1"}, {"A": "", "B": ""}]
+    assert xlsx.excel_date("46295") == "2026-09-30"
+    assert xlsx.excel_date("2026-01-02 00:00:00") == "2026-01-02"
+    assert xlsx.excel_date("9/30/2026") == "2026-09-30"
+    assert xlsx.excel_date("soon") is None
+
+
+def test_builder_counts_dol(built):
+    db, _ = built
+    g = db["globex"]
+    assert g["lca_total"] == 3                 # certified H-1B only (not denied, not E-3)
+    assert g["lca_withdrawn"] == 1             # counted separately
+    assert g["lca_tech"] == 2                  # SOC 15-*
+    assert g["lca_tech_entry"] == 1            # wage level I/II
+    assert g["last_seen"] == "2026-09-30"
+    assert g["fein"] == ["111111111"]
+    assert "Globex Web Services LLC" in g["names"]   # merged by FEIN
+    assert "globex web services" not in db           # not a record of its own
+    i = db["initech"]
+    assert i["lca_tech"] == 2 and i["lca_tech_entry"] == 1 and "Initech Cloud" in i["names"]
+
+
+def test_builder_joins_uscis_and_reports_failures(built):
+    db, fails = built
+    assert db["globex"]["uscis_initial_by_fy"] == {"2025": {"approved": 3, "denied": 1},
+                                                   "2026": {"approved": 4, "denied": 0}}
+    h = db["hooli"]                                  # USCIS only, DBA name kept as a variant
+    assert h["lca_total"] == 0 and h["uscis_initial_by_fy"]["2026"]["approved"] == 1
+    assert "HOOLI SEARCH" in h["names"]
+    assert db["_meta"]["uscis_fys"] == [2026, 2025]
+    reasons = {r for (_, r) in fails.count}
+    assert "no employer name" in reasons and "bad DECISION_DATE (row kept)" in reasons
+    assert db["_meta"]["rows"]["lca.xlsx"]["blank"] == 1
+
+
+def test_builder_fails_loudly_on_missing_columns(tmp_path):
+    make_xlsx(tmp_path / "bad.xlsx", [["CASE_STATUS", "EMPLOYER_NAME"], ["Certified", "Globex"]])
+    with pytest.raises(SystemExit, match="missing required column"):
+        build_db.build([tmp_path / "bad.xlsx"], [])
+
+
+# ---------------------------------------------------------------- lookup
+
+def rec(names, tech=0, uscis=None, total=None, fein=()):
+    return {"names": names, "fein": list(fein), "lca_total": tech if total is None else total,
+            "lca_withdrawn": 0, "lca_tech": tech, "lca_tech_entry": 0,
+            "uscis_initial_by_fy": {fy: {"approved": n, "denied": 0} for fy, n in (uscis or {}).items()},
+            "last_seen": "2026-09-30"}
+
+
+DATA = {
+    "_meta": {"uscis_fys": [2026, 2025, 2024]},
+    "acme ai": rec(["Acme AI, Inc."], tech=12),
+    "acme computing": rec(["Acme Computing LLC"], tech=0, uscis={"2026": 1}),
+    "globex": rec(["Globex, Inc.", "Globex Web Services LLC"], tech=3),
+    "globex holdings": rec(["Globex Holdings"], uscis={"2026": 2}),
+    "openthing": rec(["OpenThing Inc"], uscis={"2026": 5}),
+    "initech technologies": rec(["Initech Technologies, Inc."], tech=1),
+    "vandelay industries": rec(["Vandelay Industries"], uscis={"2024": 40}),
+    "hooli labs": rec(["Hooli Labs"], tech=1),
+    "hooli": rec(["HOOLI"], total=4),               # LCAs, but none in tech
+    "labs": rec(["Labs Inc"], tech=50),
+    "dunder mifflin paper": rec(["Dunder Mifflin Paper Co"], tech=10),
+    "piedpiper systems": rec(["PiedPiper Systems"], tech=1),
+    "piedpiper software": rec(["PiedPiper Software"], tech=1),
+}
+
+
+@pytest.fixture
+def db():
+    return L.DB(json.loads(json.dumps(DATA)), aliases={"gws": "globex", "acme": "acme ai"})
+
+
+def look(db, name, ov=NO_OV):
+    return L.lookup(name, db=db, overrides=ov)
+
+
+def test_exact_and_alias(db):
+    r = look(db, "Acme AI, Inc.")
+    assert (r["match"], r["confidence"], r["matched_name"]) == ("exact", 1.0, "Acme AI, Inc.")
+    r = look(db, "GWS")
+    assert r["match"] == "alias" and r["matched_name"] == "Globex, Inc."
+
+
+def test_scale_ai_is_not_scale_computing(db):
+    # brand + "AI" must not match brand + "Computing" (and vice versa)
+    assert look(db, "Acme AI")["records"] == ["acme ai"]
+    assert look(db, "Acme Computing")["records"] == ["acme computing"]
+    assert look(db, "Acme Robotics")["tier"] == "not_found"
+    assert look(db, "Acme Robotics")["match"] is None
+
+
+def test_spacing_and_fein_group(db):
+    r = look(db, "Open Thing")
+    assert r["match"] == "spacing" and r["confidence"] == 0.99 and r["records"] == ["openthing"]
+    r = look(db, "Globex Web Services")
+    assert r["match"] == "fein_group" and r["records"] == ["globex"] and r["confidence"] == 0.97
+
+
+def test_brand_match_only_when_unambiguous(db):
+    r = look(db, "Initech")
+    assert r["match"] == "brand" and r["records"] == ["initech technologies"] and r["confidence"] == 0.95
+    assert look(db, "PiedPiper")["match"] is None     # two candidates: no match
+
+
+def test_fuzzy_needs_two_words_same_first_word_and_high_ratio(db):
+    r = look(db, "Dunder Mifflin Papers")
+    assert r["match"] == "fuzzy" and 0.92 <= r["confidence"] < 1.0
+    assert look(db, "Dunder Miffin Pulp")["match"] is None        # ratio too low
+    assert look(db, "Wunder Mifflin Paper")["match"] is None      # first word differs
+    assert look(db, "Lab")["match"] is None                       # a lone short word never fuzzy-matches
+    assert look(db, "Labz")["match"] is None
+    assert L.fuzzy_candidates(db, "ai", 5, floor=0.0) == []
+
+
+def test_tier_thresholds(db, monkeypatch):
+    monkeypatch.delenv("SPONSOR_STRONG_USCIS", raising=False)
+    monkeypatch.delenv("SPONSOR_STRONG_LCA", raising=False)
+    assert look(db, "Acme AI")["tier"] == "strong"            # 12 tech LCAs >= 10
+    assert look(db, "OpenThing")["tier"] == "strong"          # 5 initial approvals in FY26/25
+    assert look(db, "Globex")["tier"] == "some"               # 3 tech LCAs
+    assert look(db, "Globex Holdings")["tier"] == "some"      # 2 approvals
+    assert look(db, "Vandelay Industries")["tier"] == "some"  # 40 approvals, but only in FY24
+    assert look(db, "Hooli")["tier"] == "not_found"           # LCAs, none in tech
+    assert look(db, "Hooli")["totals"]["lca_total"] == 4
+    monkeypatch.setenv("SPONSOR_STRONG_USCIS", "6")
+    monkeypatch.setenv("SPONSOR_STRONG_LCA", "13")
+    assert look(db, "OpenThing")["tier"] == "some"
+    assert look(db, "Acme AI")["tier"] == "some"
+
+
+def test_evidence_and_short_label(db):
+    r = look(db, "Acme AI")
+    assert r["evidence"] == "USCIS init FY26=0 FY25=0, tech LCA=12"
+    assert L.short(r) == "H1B:strong (USCIS init FY26=0 FY25=0, tech LCA=12)"
+    assert L.short(look(db, "Nobody Here")) == "H1B:not_found"
+
+
+def test_overrides(db):
+    ov = {"allow": ["Brand New Startup"], "deny": ["Acme AI, Inc."], "everify": {"OpenThing, Inc.": "yes"}}
+    assert look(db, "Brand New Startup", ov)["tier"] == "strong"
+    assert look(db, "Brand New Startup", ov)["evidence"].startswith("override: allow")
+    assert look(db, "ACME AI", ov)["tier"] == "deny"
+    assert look(db, "Open Thing", ov)["everify"] == "unknown"   # override keys use company_key, not spacing
+    assert look(db, "OpenThing", ov)["everify"] == "yes"
+    assert L.denied("acme ai llc", ov) and not L.denied("Globex", ov)
+
+
+def test_set_everify_replaces_any_spelling(tmp_path):
+    f = tmp_path / "ov.json"
+    L.set_everify("Globex, Inc.", "no", f)
+    L.set_everify("GLOBEX", "yes", f)
+    data = json.loads(f.read_text())
+    assert data["everify"] == {"GLOBEX": "yes"} and data["allow"] == [] and data["deny"] == []
+    with pytest.raises(ValueError):
+        L.set_everify("Globex", "maybe", f)
+
+
+def test_no_db_means_no_flag():
+    r = L.lookup("Globex", db=None, overrides=NO_OV) if L.load_db() is None else None
+    if r is None:
+        pytest.skip("a sponsors.json exists in the test data dir")
+    assert r["match"] == "no_db" and r["tier"] == "not_found"
+    for p in L.POLICIES:
+        assert L.gate(r, p) is None
+
+
+@pytest.mark.parametrize("tier,policy,want", [
+    ("strong", "strict", None), ("some", "strict", None), ("not_found", "strict", "skip"), ("deny", "strict", "skip"),
+    ("strong", "balanced", None), ("some", "balanced", None), ("not_found", "balanced", "flag"),
+    ("deny", "balanced", "skip"),
+    ("strong", "off", None), ("not_found", "off", None), ("deny", "off", None),
+])
+def test_policy_gate(tier, policy, want):
+    assert L.gate({"tier": tier, "match": "exact"}, policy) == want
+
+
+def test_policy_setting(monkeypatch):
+    monkeypatch.delenv("SPONSOR_POLICY", raising=False)
+    assert L.policy() == "balanced"
+    monkeypatch.setenv("SPONSOR_POLICY", "Strict")
+    assert L.policy() == "strict"
+    monkeypatch.setenv("SPONSOR_POLICY", "loose")
+    with pytest.raises(SystemExit):
+        L.policy()
+
+
+# ---------------------------------------------------------------- pipeline hooks
+
+def _job(n, company, posted="2026-11-20", source="tracker"):
+    return {"company": company, "title": f"Engineer {n}", "url": f"https://example.com/{n}",
+            "posted": posted, "source": source, "red_flags": []}
+
+
+def test_sponsor_check_tags_flags_and_skips(db):
+    jobs = [_job(1, "Acme AI"), _job(2, "Nobody Here"), _job(3, "Acme AI, Inc."), _job(4, "Denied Co")]
+    ov = {"allow": [], "deny": ["Denied Co"], "everify": {}}
+    calls = []
+
+    def fake(c):
+        calls.append(c)
+        return L.lookup(c, db=db, overrides=ov)
+    kept, skipped, results = discover.sponsor_check(jobs, "balanced", fake)
+    assert [j["url"][-1] for j in kept] == ["1", "2", "3"]
+    assert [(j["url"][-1], why) for j, why in skipped] == [("4", "H1B:deny (SPONSOR_POLICY=balanced)")]
+    assert kept[0]["sponsor_tier"] == "strong" and kept[0]["sponsor_match"]["how"] == "exact"
+    assert kept[1]["red_flags"] == ["no_h1b_history"] and kept[1]["sponsor_tier"] == "not_found"
+    assert "no_h1b_history" not in kept[0]["red_flags"]
+    assert len(calls) == 4 and len(results) == 4      # one lookup per distinct company name
+
+    kept, skipped, _ = discover.sponsor_check([_job(5, "Nobody Here")], "strict", fake)
+    assert kept == [] and len(skipped) == 1
+
+
+def test_screen_order_tier_first():
+    jobs = [_job(1, "A", "2026-11-25"), _job(2, "B", "2026-11-01"), _job(3, "C", "2026-11-28"),
+            _job(4, "D", "2026-11-28", "greenhouse/d"), _job(5, "E", "")]
+    for j, t in zip(jobs, ["not_found", "strong", "some", "some", "strong"]):
+        j["sponsor_tier"] = t
+    assert [j["url"][-1] for j in discover.screen_order(jobs)] == ["2", "5", "4", "3", "1"]
+
+
+def test_gating_flags_cover_sponsor_and_opt():
+    assert {"no_h1b_history", "no_opt"} <= auto_apply.GATING_FLAGS
+
+
+def test_review_line_shows_saved_tier_without_db():
+    if L.load_db() is not None:
+        pytest.skip("a sponsors.json exists in the test data dir")
+    j = {"score": 70, "company": "Globex", "title": "SWE", "url": "https://job-boards.greenhouse.io/globex/jobs/1",
+         "red_flags": [], "sponsor_tier": "some", "sponsor_evidence": "USCIS init FY26=2 FY25=0, tech LCA=3"}
+    line = auto_apply.describe(j, sponsor=True)
+    assert "H1B:some (USCIS init FY26=2 FY25=0, tech LCA=3)" in line and "E-Verify:?" in line
+    assert "H1B" not in auto_apply.describe(j)

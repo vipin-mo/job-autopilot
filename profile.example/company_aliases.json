@@ -1,0 +1,6 @@
+{
+ "_comment": "variant -> canonical company key (both sides normalized by job_scout/company_key.py). Used by the H-1B sponsor lookup (job_scout/sponsors/lookup.py) and the manual-only check. Example names are made up.",
+ "globex": "globex web services",
+ "initech": "initech holdings",
+ "ia": "initech labs"
+}
