@@ -1,0 +1,16 @@
+# Banned claims: model output (essays, free-text answers, cover letters,
+# tailored résumé lines) containing any of these is rejected in code. Put here
+# every number or phrase you must never claim: guesses you dropped, old
+# numbers you replaced, wording that overstates what you did.
+#   phrase            banned everywhere
+#   phrase @ scope    banned only in a paragraph (text between blank lines)
+#                     that also mentions scope
+# Case, hyphens and number formats are normalised: "350K+ users" also catches
+# "350,000 users" and "350k users"; "97.5% uptime" also catches "97.5 uptime".
+# Rejections are logged to data/banned_claims_log.jsonl so you can tune this.
+# (Fictional examples for the template person.)
+
+350K+ users
+97.5% uptime
+award-winning
+patented @ Widget Search

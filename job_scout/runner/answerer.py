@@ -11,7 +11,7 @@ import re
 import subprocess
 import tempfile
 
-from . import answer_api, answers_table, config
+from . import answer_api, answers_table, banned_claims, config
 
 from .config import paths
 
@@ -174,6 +174,9 @@ def assert_sandboxed():
 # sexual orientation...). answers_table fills those fields straight from
 # profile.json; a question it doesn't recognise comes back as "needs you".
 PRIVATE_PROFILE_KEYS = ("eeo",)
+# Nor your GPA: answers_table types it only into REQUIRED GPA fields, so the
+# model can't put it into optional fields or essays.
+PRIVATE_EDUCATION_KEYS = ("gpa", "gpa_scale")
 
 
 def _source_text(name):
@@ -182,6 +185,9 @@ def _source_text(name):
         prof = json.loads(text)
         for k in PRIVATE_PROFILE_KEYS:
             prof.pop(k, None)
+        for e in prof.get("educationEntries") or []:
+            for k in PRIVATE_EDUCATION_KEYS:
+                e.pop(k, None)
         text = json.dumps(prof, indent=1, ensure_ascii=False)
     return text
 
@@ -202,16 +208,19 @@ def answer(fields, posting_text, company, title):
     fields go to the answer backend (managed endpoint or CLI), one per field,
     résumé-grounded, value-only.
     """
-    answers, remaining = {}, []
+    answers, remaining, needs = {}, [], []
     for f in fields:
-        v = answers_table.resolve(f)
+        v = answers_table.resolve(f, fields)
+        if isinstance(v, answers_table.NeedsHuman):  # the table knows it can't answer this
+            if f.get("required"):
+                needs.append({"id": f["id"], "question": f["label"], "why": v.why})
+            continue
         if v == "":          # intentionally blank optional field
             continue
         if v is not None:
             answers[f["id"]] = {"value": v, "basis": "profile table"}
         else:
             remaining.append(f)
-    needs = []
     # an employer that states an AI-use policy in its form (e.g. an
     # "AI Policy for Application") gets no model-written essays — you write those
     ai_policy = any(AI_POLICY_RX.search(f.get("label") or "") for f in fields)
@@ -227,6 +236,13 @@ def answer(fields, posting_text, company, title):
             val = None
             if f.get("required"):
                 needs.append({"id": f["id"], "question": f["label"], "why": f"answer backend error: {type(e).__name__}"})
+            continue
+        if isinstance(val, str) and not f.get("options") and banned_claims.check(
+                val, f["label"], "needs_human" if f.get("required") else "left blank",
+                company=company, title=title):
+            if f.get("required"):  # a banned claim never gets typed; optional fields stay blank
+                needs.append({"id": f["id"], "question": f["label"],
+                              "why": "model answer repeats a banned claim (see banned_claims_log.jsonl)"})
             continue
         if val is None:
             if f.get("required"):
@@ -335,5 +351,7 @@ def cover_letter(posting_text, company, title):
     text = answer_api.ask(prompt).strip()
     if (not text or NEEDS in text.upper() or "[" in text or len(text.split()) < 120
             or re.search(r"\b(wait|hmm|on second thought)\b\s*[—,:-]", text, re.I)):
+        return None
+    if banned_claims.check(text, "cover letter", "cover letter rejected", company=company, title=title):
         return None
     return text

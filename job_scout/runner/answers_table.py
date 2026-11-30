@@ -6,9 +6,11 @@ answered here by matching the field's label — no model call, no run-to-run
 variance. Every value comes from profile/profile.json (the source of truth),
 including the structured employment/education entries.
 
-resolve(field) -> value (shaped for the field's kind) or None when no rule
-matches, leaving it to the model/answer API. Anything a rule can't map on a
-choice field (option text doesn't match) also returns None.
+resolve(field, form_fields) -> value (shaped for the field's kind) or None
+when no rule matches, leaving it to the model/answer API. Anything a rule can't
+map on a choice field (option text doesn't match) also returns None. A
+NeedsHuman means the table owns the question but can't answer it safely (the
+model must not try either): required -> "needs you", optional -> blank.
 """
 import datetime as dt
 import re
@@ -38,6 +40,116 @@ P = {
     "relatives": _S.get("relatives_at_company", "No"), "prev_employed": _S.get("previously_employed", "No"),
 }
 EMPLOYMENT, EDUCATION = PROF.get("employment", []), PROF.get("educationEntries", [])
+
+
+class NeedsHuman:
+    """resolve() result: don't type anything, don't ask the model."""
+    def __init__(self, why):
+        self.why = why
+
+    def __repr__(self):
+        return f"NeedsHuman({self.why!r})"
+
+
+# --- GPA: typed only into REQUIRED fields, never converted between scales ---
+GPA_RX = re.compile(r"\bc?gpa\b|grade point|grade average|cumulative average", re.I)
+SCALE_WORD_RX = re.compile(r"\bscale\b|\bout of\b|\bmaximum\b|\bmax\b", re.I)
+STATED_SCALE_RX = re.compile(r"(?:out of|/|on an?)\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)[\s-]*(?:point|pt)\b|"
+                             r"(\d+(?:\.\d+)?)\s*scale\b|\b(?:max|maximum)\s*(\d+(?:\.\d+)?)", re.I)
+UNDERGRAD_RX = re.compile(r"undergrad|bachelor", re.I)
+GRAD_RX = re.compile(r"\bgraduate\b|master", re.I)
+OTHER_DEGREE_RX = re.compile(r"high school|secondary|ph\.?\s?d|doctor", re.I)
+
+
+def _stated_scale(label):
+    m = STATED_SCALE_RX.search(label)
+    return next((float(g) for g in m.groups() if g), None) if m else None
+
+
+def is_gpa_scale_question(label):
+    """"GPA scale" / "GPA out of" (asks for the scale) vs "GPA (out of 4.0)"
+    (asks for the GPA, on a stated scale)."""
+    return bool(GPA_RX.search(label) and SCALE_WORD_RX.search(label) and _stated_scale(label) is None)
+
+
+def _edu_for(label):
+    """Which educationEntries item a GPA question is about (None = not on file).
+    No degree named -> the first entry (your most recent degree)."""
+    if OTHER_DEGREE_RX.search(label):
+        return None
+    if UNDERGRAD_RX.search(label):
+        rx = r"bachelor|\bb\.?\s?(e|s|a|sc|tech)\b"
+    elif GRAD_RX.search(label):
+        rx = r"master|\bm\.?\s?(s|sc|eng)\b"
+    else:
+        return EDUCATION[0] if EDUCATION else None
+    return next((e for e in EDUCATION if re.search(rx, e.get("degree", ""), re.I)), None)
+
+
+def _num_option(value, options):
+    """The option whose number equals `value` exactly ("4.0" ~ "4"), else None."""
+    want = float(value)
+    for o in options:
+        m = re.search(r"\d+(?:\.\d+)?", o)
+        if m and float(m.group()) == want:
+            return o
+    return None
+
+
+def _gpa_question(f, form_fields):
+    """The form's GPA-value field, seen from its separate scale field."""
+    return next((o for o in form_fields if o is not f and GPA_RX.search(o.get("label") or "")
+                 and not is_gpa_scale_question(o.get("label") or "")), None)
+
+
+def _gpa_scale(f, form_fields):
+    label = f.get("label") or ""
+    gpa_q = _gpa_question(f, form_fields)
+    if not (f.get("required") or (gpa_q and gpa_q.get("required"))):
+        return ""                              # no GPA is being given: leave the scale blank too
+    names_degree = UNDERGRAD_RX.search(label) or GRAD_RX.search(label) or OTHER_DEGREE_RX.search(label)
+    e = _edu_for(label if names_degree or not gpa_q else gpa_q.get("label") or "")
+    scale = str((e or {}).get("gpa_scale") or "").strip()
+    if not scale:
+        return NeedsHuman("GPA scale: no gpa_scale in profile.json for this degree")
+    opts = f.get("options") or []
+    if opts:
+        return _num_option(scale, opts) or NeedsHuman(f"GPA scale: no option for a {scale}-point scale")
+    return scale
+
+
+def _scale_field_takes(form_fields, f, e):
+    """True if the form has a separate GPA-scale field that can take e's scale."""
+    for o in form_fields:
+        if o is f or not is_gpa_scale_question(o.get("label") or ""):
+            continue
+        opts = o.get("options") or []
+        if not opts or _num_option(e["gpa_scale"], opts):
+            return True
+    return False
+
+
+def _gpa(f, form_fields):
+    label = f.get("label") or ""
+    if is_gpa_scale_question(label):
+        return _gpa_scale(f, form_fields)
+    if not f.get("required"):
+        return ""                              # optional GPA: always blank
+    e = _edu_for(label)
+    if not e or not e.get("gpa"):
+        return NeedsHuman("GPA: no GPA in profile.json for the degree this question asks about")
+    scale = str(e.get("gpa_scale") or "").strip()
+    stated = _stated_scale(label)
+    if stated is not None:
+        if not scale or float(scale) != stated:
+            return NeedsHuman(f"GPA: form asks for a {stated:g}-point GPA, yours is on a "
+                              f"{scale or 'unknown'}-point scale (never converted)")
+    elif scale and float(scale) != 4.0 and not _scale_field_takes(form_fields, f, e):
+        return NeedsHuman(f"GPA: yours is on a {scale}-point scale and this form doesn't show it accepts that")
+    opts = f.get("options") or []
+    if opts:
+        return _num_option(e["gpa"], opts) or NeedsHuman("GPA: no option equals your GPA (never rounded or bucketed)")
+    return str(e["gpa"])
 
 
 def _yn_not(v):
@@ -252,8 +364,10 @@ def _today(f):
     return f"{d:%m/%d/%Y}"
 
 
-def resolve(field):
-    """Deterministic value for `field`, or None to defer to the model."""
+def resolve(field, form_fields=()):
+    """Deterministic value for `field`, or None to defer to the model.
+    form_fields: every field on the page (GPA questions look for a separate
+    scale field)."""
     label = (field.get("label") or "").strip()
     if not label:
         return None
@@ -261,6 +375,8 @@ def resolve(field):
     # source") once put "LinkedIn" into a required 200-word essay.
     if field.get("kind") == "textarea":
         return None
+    if GPA_RX.search(label) and field.get("kind") not in ("checkbox", "checkbox_group"):
+        return _gpa(field, list(form_fields))
     for rx, fn in COMPILED:
         if rx.search(label):
             val = fn(field)

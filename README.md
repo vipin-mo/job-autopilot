@@ -82,6 +82,11 @@ bash deploy/setup.sh            # venv, Playwright Chromium, .env, profile/ from
    | `rubric.md` | Your target roles, experience gate and how to score fit. |
    | `search.json` | Which company boards, trackers and Jobright pages to pull, plus the title and location filters. |
    | `resume.pdf` | Your résumé (or set `resume_pdf` in `profile.json`). |
+   | `banned_claims.txt` | Phrases and numbers you must never claim, one per line (`phrase @ scope` limits one to paragraphs that mention `scope`). Any model-written answer or cover letter containing one is rejected in code: a required field becomes "needs you", an optional one is left blank, and each rejection is logged to `data/banned_claims_log.jsonl`. Never sent to the model. |
+
+   Your GPA (`gpa` and `gpa_scale` in each `educationEntries` item) is typed
+   only into required GPA fields, and only on a matching scale. It is never
+   converted between scales or sent to the model.
 
    Any `profile.json` value of the form `TODO_<NAME>` (capitals) marks a fact
    you still have to fill in: the runner lists those fields and refuses to run
