@@ -18,7 +18,7 @@ import traceback
 
 from playwright.sync_api import sync_playwright
 
-from . import adapters, answerer, config, form, gmail, workday
+from . import adapters, answerer, banned_claims, config, form, gmail, workday
 import ats_hosts  # noqa: E402 — on sys.path via config
 
 NEEDS_SPONSOR = str(config.paths.profile()["work_auth"].get("needs_sponsorship", "No")).lower() == "yes"
@@ -205,6 +205,9 @@ def apply_one(page, job, run_dir, dry):
     resume = form.resume_inputs(fields)
     if not resume:
         return record(job["url"], "blocked", "no résumé upload field found", dry)
+    # TODO(Prompt 6): when this uploads a per-job tailored résumé, first call
+    # banned_claims.resume_or_base(tailored_text, tailored_pdf, base_pdf) and upload
+    # what it returns (the base résumé if any tailored line repeats a banned claim).
     form.loc(page, resume[0]["id"]).set_input_files(str(config.RESUME))
     page.wait_for_timeout(4000)  # ATS résumé parsers prefill fields; re-read after
     covers = form.cover_letter_inputs(page, fields, resume[0]["id"])
@@ -278,6 +281,29 @@ def apply_one(page, job, run_dir, dry):
     return after_submit(job["url"], "unverified", f"no confirmation seen; screenshot {after}", dry)
 
 
+CHECK_RESUME_SRC = config.ROOT / "scripts" / "check_resume_src.py"
+
+
+def startup_checks(dry):
+    """Stop before any browser opens if your résumé folder changed since its
+    manifest (even for --dry-run), or, for a live run, if profile.json still
+    has placeholders or the banned-claims list is missing."""
+    rc = subprocess.run([sys.executable, str(CHECK_RESUME_SRC)], env=config.child_env()).returncode
+    if rc != 0:
+        sys.exit("WARNING: résumé source check failed (see above); stopping")
+    todo = config.paths.placeholder_fields()
+    if todo:
+        msg = "profile.json still has placeholder values:\n  " + "\n  ".join(todo)
+        if not dry:
+            sys.exit(msg + "\nFill them in (or use --dry-run).")
+        print(f"[dry-run] {msg}")
+    if not banned_claims.FILE.exists():
+        msg = f"banned-claims list not found: {banned_claims.FILE}"
+        if not dry:
+            sys.exit(msg + " (create it, even if empty)")
+        print(f"[dry-run] {msg}")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--dry-run", action="store_true", help="fill forms but never click submit or record")
@@ -289,6 +315,7 @@ def main():
     if config.paths.using_example() and not args.dry_run:
         sys.exit("profile/ not found: copy profile.example/ to profile/ and fill in your details "
                  "(the example profile can only be used with --dry-run)")
+    startup_checks(args.dry_run)
     if not config.RESUME.exists():
         sys.exit(f"résumé not found: {config.RESUME} (set resume_pdf in profile.json)")
     answerer.assert_sandboxed()
