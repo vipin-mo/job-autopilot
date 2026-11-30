@@ -80,9 +80,15 @@ def load_aliases():
 def pin_alias(variant, canonical, path=None):
     """Write "variant": "canonical" (both normalized) into the alias file,
     keeping every other entry, and make the next load_aliases() see it."""
+    pin_aliases({variant: canonical}, path)
+
+
+def pin_aliases(pairs, path=None):
+    """Write several {variant: canonical} aliases in one go (see pin_alias)."""
     path = Path(path or aliases_path())
     data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    data[normalize(variant)] = normalize(canonical)
+    for variant, canonical in pairs.items():
+        data[normalize(variant)] = normalize(canonical)
     path.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     _file_aliases.cache_clear()
 

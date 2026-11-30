@@ -217,10 +217,16 @@ Two warnings in `review` and `sponsor NAME`:
 Aliases suppress both. `sponsor-confirm NAME` lists the matched legal
 names, shows the report, asks "Is this the right company? [y/N]", and on
 `y` pins the name to the matched employer in `profile/company_aliases.json`.
+For a merged match it asks `[a]ll / [m]ain only / [n]o`: `a` aliases every
+matched employer to one group (all their names and FEINs count), `m` keeps
+only the main one. `sponsor-confirm --all-unconfirmed` goes through every
+flagged company in your queue and latest fetch, most jobs first ("3 of 29");
+`q` stops and keeps the answers so far.
 
 ```bash
 python3 job_scout/auto_apply.py sponsor Globex        # legal names, FEINs, top titles/cities, your jobs' boards
 python3 job_scout/auto_apply.py sponsor-confirm Globex # check the match, then save it as an alias
+python3 job_scout/auto_apply.py sponsor-confirm --all-unconfirmed   # every flagged company, one by one
 python3 job_scout/auto_apply.py sponsor Globex --json # the full lookup result
 python3 job_scout/auto_apply.py everify Globex yes    # after checking e-verify.gov/e-verify-employer-search
 ```

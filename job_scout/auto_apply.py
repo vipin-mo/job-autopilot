@@ -19,6 +19,8 @@ approval.
                                    cities in the filings, your jobs' boards, near misses
   sponsor-confirm COMPANY          the same report, then "Is this the right company? [y/N]"; y pins
                                    the name to the matched employer in profile/company_aliases.json
+                                   (merged match: [a]ll keeps the whole group, [m]ain only, [n]o)
+  sponsor-confirm --all-unconfirmed  the same, for each flagged company in the queue + latest fetch; q quits
   everify COMPANY yes|no|unknown   record what you found at e-verify.gov (shown in review)
 
 "Numbers" are positions in the current `review` output.  Stdlib only.
@@ -36,6 +38,7 @@ from urllib.parse import urlparse
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "job_scout"))
 import ats_hosts  # noqa: E402
+import manual_only  # noqa: E402
 from apply_tracking import norm_url, record_applied  # noqa: E402
 from company_key import aliases_path, company_key  # noqa: E402
 from paths import DATA_DIR, resume_pdf  # noqa: E402
@@ -351,32 +354,98 @@ def cmd_sponsor(args):
                                          for m in r["near_misses"]))
 
 
-def cmd_sponsor_confirm(args):
-    """Show the match, then pin it as an alias if you say it's the right company."""
-    name = " ".join(args.company)
+def _ask(prompt, allow_quit):
+    """The lower-cased answer; no input (EOF) means "n", or "q" when quitting is allowed."""
+    try:
+        return input(prompt).strip().lower()
+    except EOFError:
+        return "q" if allow_quit else "n"
+
+
+def confirm_one(name, allow_quit=False):
+    """List the matched legal names, show the sponsor report, ask, and save an
+    alias on yes. Returns "saved", "skipped", "quit" or "nothing"."""
     r = sponsors.lookup(name)
     db = sponsors.load_db()
     if db is None or not r["pin"]:
-        sys.exit(f"nothing to confirm: {name!r} has no H-1B match ({r['evidence']})")
+        print(f"nothing to confirm: {name!r} has no H-1B match ({r['evidence']})")
+        return "nothing"
     print(f"Matched legal names for {name!r} ({len(r['records'])} record(s)):")
     for k in r["records"]:
         rec = db.records[k]
         print(f"  - {'; '.join(rec.get('names', [])[:6]) or k}  ({rec.get('fein_count', len(rec.get('fein') or []))} FEIN(s))")
+    main_name = db.records[max(r["records"], key=lambda k: db.records[k].get("lca_total", 0))]["names"][0]
     if r["merged"]:
-        print(f"  {sponsors.merged_label(r).split(' (')[0]}: confirming keeps only the main one, "
-              f"{db.records[max(r['records'], key=lambda k: db.records[k].get('lca_total', 0))]['names'][0]}")
+        print(f"  {sponsors.merged_label(r).split(' (')[0]}: [a]ll keeps every one of them as one group, "
+              f"[m]ain keeps only {main_name}")
     print()
-    cmd_sponsor(argparse.Namespace(company=args.company, json=False))
+    cmd_sponsor(argparse.Namespace(company=[name], json=False))
     print()
-    try:
-        answer = input("Is this the right company? [y/N] ").strip().lower()
-    except EOFError:
-        answer = ""
-    if answer not in ("y", "yes"):
+    quit_opt = " / [q]uit" if allow_quit else ""
+    if r["merged"]:
+        answer = _ask(f"Is this the right company? [a]ll / [m]ain only / [n]o{quit_opt} ", allow_quit)
+        mode = {"a": "all", "all": "all", "m": "main", "main": "main"}.get(answer)
+    else:
+        answer = _ask(f"Is this the right company? [y/N]{quit_opt} ", allow_quit)
+        mode = "main" if answer in ("y", "yes") else None
+    if allow_quit and answer in ("q", "quit"):
+        return "quit"
+    if mode is None:
         print("not changed")
+        return "skipped"
+    for variant, canonical in sponsors.confirm(r, mode).items():
+        print(f"alias saved: {variant!r} -> {canonical!r} in {aliases_path()}")
+    return "saved"
+
+
+def needs_confirm():
+    """[(posting name, job count)] in the queue and latest fetch whose match shows
+    "⚠ match unconfirmed" or "⚠ merged", most jobs first. Manual-only companies
+    are left out: the tool never applies to them."""
+    jobs = load(TO_APPLY, []) + load(DATA_DIR / "raw" / "latest.json", {}).get("jobs", [])
+    counts, names = collections.Counter(), {}
+    for j in jobs:
+        c = (j.get("company") or "").strip()
+        if not c or manual_only.is_manual_only(c):
+            continue
+        k = c.casefold()
+        names.setdefault(k, c)
+        counts[k] += 1
+    out = []
+    for k, n in counts.items():
+        r = sponsors.lookup(names[k])
+        if sponsors.unconfirmed(r) or r["merged"]:
+            out.append((names[k], n))
+    return sorted(out, key=lambda x: (-x[1], x[0].casefold()))
+
+
+def cmd_sponsor_confirm(args):
+    """Confirm one company's match, or (--all-unconfirmed) each flagged one in turn."""
+    if not getattr(args, "all_unconfirmed", False):
+        if not args.company:
+            sys.exit("give a company name, or --all-unconfirmed")
+        if confirm_one(" ".join(args.company)) == "nothing":
+            sys.exit(1)
         return
-    variant, canonical = sponsors.confirm(r)
-    print(f"alias saved: {variant!r} -> {canonical!r} in {aliases_path()}")
+    todo = needs_confirm()
+    if not todo:
+        print("Nothing to confirm: no unconfirmed or merged matches in the queue or latest fetch.")
+        return
+    done = collections.Counter()
+    for i, (name, n) in enumerate(todo, 1):
+        print(f"\n===== {i} of {len(todo)}: {name} ({n} job(s)) =====")
+        r = sponsors.lookup(name)  # an earlier answer may have settled it
+        if not (sponsors.unconfirmed(r) or r["merged"]):
+            print("already settled by an earlier answer")
+            done["settled"] += 1
+            continue
+        got = confirm_one(name, allow_quit=True)
+        if got == "quit":
+            print(f"quit at {i} of {len(todo)}; answers so far are saved")
+            break
+        done[got] += 1
+    print(f"\nconfirmed {done['saved']}, skipped {done['skipped']}, already settled {done['settled']}, "
+          f"of {len(todo)}")
 
 
 def cmd_everify(args):
@@ -410,7 +479,9 @@ def main():
     sp.add_argument("--json", action="store_true", help="the full lookup result")
     sp.set_defaults(fn=cmd_sponsor)
     sc = sub.add_parser("sponsor-confirm")
-    sc.add_argument("company", nargs="+")
+    sc.add_argument("company", nargs="*")
+    sc.add_argument("--all-unconfirmed", action="store_true",
+                    help="go through every unconfirmed / merged match in the queue and latest fetch")
     sc.set_defaults(fn=cmd_sponsor_confirm)
     ev = sub.add_parser("everify")
     ev.add_argument("company")
