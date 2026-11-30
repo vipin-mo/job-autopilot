@@ -13,6 +13,13 @@
 3. Passing jobs (score >= RUNNER_MIN_SCORE) go into data/to_apply.json and, with
    RUNNER_AUTO_APPROVE_DISCOVERED=1, straight into approvals.json so the
    runner applies to them. Everything screened is marked in seen.json.
+   Screening order: newest posting first, your hand-picked boards before
+   trackers on ties. A posting whose page fails to load 3 times (across
+   runs) is listed in data/needs_you.md and marked seen.
+4. Jobs at manual_only_companies never enter the queue: fetch_jobs.py lists
+   them in data/manual_only.md, and up to MANUAL_ONLY_SCREEN_MAX unscreened
+   ones per run get a fit score and one-line evidence there (not saved with
+   --dry-run). You apply to those by hand.
 """
 import argparse
 import datetime as dt
@@ -27,6 +34,8 @@ from .run import NEEDS_SPONSOR, gate
 
 sys.path.insert(0, str(config.ROOT / "job_scout"))
 import auto_apply  # noqa: E402
+import manual_only  # noqa: E402
+import needs_you  # noqa: E402
 import seen_store  # noqa: E402
 from apply_tracking import norm_url  # noqa: E402
 from match_key import key as match_key  # noqa: E402
@@ -34,12 +43,124 @@ from match_key import key as match_key  # noqa: E402
 MAX_SCREEN = int(config.get("RUNNER_DISCOVER_MAX", "60"))
 MIN_SCORE = int(config.get("RUNNER_MIN_SCORE", "40"))
 AUTO_APPROVE = config.get("RUNNER_AUTO_APPROVE_DISCOVERED", "0") == "1"
+MANUAL_MAX = int(config.get("MANUAL_ONLY_SCREEN_MAX", "15"))
+MAX_LOAD_FAILS = 3
+
+
+class LoadFailures:
+    """Postings whose page wouldn't load, across runs (data/load_failures.json).
+    After MAX_LOAD_FAILS tries a job is given up on: listed in needs_you.md
+    and marked seen (manual-only jobs get a flag in manual_only.md instead).
+    Only load failures count; a model error is retried without counting.
+    Nothing here tries to get around bot checks: a page that blocks the
+    headless browser simply ends up on your list."""
+    PATH = config.paths.DATA_DIR / "load_failures.json"
+
+    def __init__(self, path=None):
+        self.path = path or self.PATH
+        self.data = json.loads(self.path.read_text()) if self.path.exists() else {}
+
+    def failed(self, j, reason, today=None):
+        """Count one failed load; True when the job should now be given up on."""
+        e = self.data.setdefault(seen_store.key_for(j), {
+            "company": j.get("company", ""), "title": j.get("title", ""), "url": j.get("url", ""), "count": 0})
+        e.update(count=e["count"] + 1, reason=reason, last_try=today or dt.date.today().isoformat())
+        if e["count"] >= MAX_LOAD_FAILS and not e.get("gave_up"):
+            e["gave_up"] = e["last_try"]
+            return True
+        return False
+
+    def loaded(self, j):
+        self.data.pop(seen_store.key_for(j), None)
+
+    def gave_up(self):
+        return sorted((e for e in self.data.values() if e.get("gave_up")),
+                      key=lambda e: e["gave_up"], reverse=True)
+
+    def save(self):
+        self.path.write_text(json.dumps(self.data, indent=1, sort_keys=True, ensure_ascii=False))
+        lines = [f"- [ ] **{e['company']}** — {e['title']} (gave up {e['gave_up']} after {e['count']} tries: "
+                 f"{e['reason']})\n      {e['url']}" for e in self.gave_up()]
+        needs_you.write_section(
+            "page-failures", f"Postings that wouldn't load ({MAX_LOAD_FAILS} tries)",
+            "discover stopped retrying these and marked them seen. Open them yourself; "
+            "the site may block automated browsers.\n\n" + "\n".join(lines) if lines else "")
+
+
+BOARD_SOURCES = ("greenhouse", "ashby", "lever")
+
+
+def screen_order(jobs):
+    """Newest posting first; ties go to your hand-picked boards (search.json
+    greenhouse/ashby/lever lists) before trackers and Jobright; undated last.
+    TODO(Prompt 4): put sponsor tier first, ahead of posting date."""
+    def key(j):
+        posted = j.get("posted") or ""
+        board = (j.get("source") or "").split("/")[0] in BOARD_SOURCES
+        return (not posted, -dt.date.fromisoformat(posted).toordinal() if posted else 0, not board)
+    return sorted(jobs, key=key)
+
+
+def screen(page, j, failures):
+    """Open the live posting and screen it. Returns (eligibility, gate reason);
+    "GAVE_UP" when its page has now failed to load MAX_LOAD_FAILS times; or
+    None to leave it for a later run (load failure below the limit, model error)."""
+    label = f"{j['company']} — {j['title']}"
+    try:
+        page.goto(j["url"], wait_until="domcontentloaded", timeout=45000)
+        page.wait_for_timeout(2500)
+        txt = form.page_text(page, 30000)
+    except Exception as ex:  # noqa: BLE001 — page didn't load
+        return _load_failed(j, failures, f"{type(ex).__name__}: {str(ex).splitlines()[0][:120] if str(ex) else ''}")
+    try:
+        e = answerer.eligibility(txt, j["company"], j["title"])
+    except Exception as ex:  # noqa: BLE001 — model error: not the page's fault, retry next run
+        print(f"error {label}: {type(ex).__name__} (model; retried next run)")
+        return None
+    if e.get("page_error") and not form.looks_like_outage(txt):
+        e["page_error"] = False
+    why = gate(e)
+    if why == "PAGE_ERROR":  # outage page
+        return _load_failed(j, failures, "page error / outage")
+    failures.loaded(j)
+    return e, why
+
+
+def _load_failed(j, failures, reason):
+    label = f"{j['company']} — {j['title']}"
+    if failures.failed(j, reason):
+        print(f"gave up {label}: page didn't load {MAX_LOAD_FAILS} times ({reason}) -> needs_you.md")
+        return "GAVE_UP"
+    print(f"retry {label}: {reason} (try {failures.data[seen_store.key_for(j)]['count']}/{MAX_LOAD_FAILS})")
+    return None
+
+
+def screen_manual_only(page, store, n, failures):
+    """Fit-score up to n unscreened manual-only jobs, in place. Never queues."""
+    done = 0
+    for m in manual_only.pending(store, n):
+        got = screen(page, m, failures)
+        if got is None:
+            continue
+        if got == "GAVE_UP":
+            manual_only.record_screen(m, None, "", f"page didn't load ({MAX_LOAD_FAILS} tries)")
+            done += 1
+            continue
+        e, why = got
+        flags = "posting closed" if why == "CLOSED" else (why or "").split(" — ")[0]
+        manual_only.record_screen(m, e["fit_score"], e["evidence"], flags)
+        m["red_flags"] = sorted(set((m.get("red_flags") or []) + (e.get("red_flags") or [])))
+        done += 1
+        print(f"MANUAL {e['fit_score']:>3} {m['company']} — {m['title']}{f' [{flags}]' if flags else ''}")
+    return done
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--max", type=int, default=MAX_SCREEN, help="postings to screen this run")
+    p.add_argument("--manual-max", type=int, default=MANUAL_MAX,
+                   help="manual-only postings to fit-score this run (never queued)")
     args = p.parse_args()
 
     answerer.assert_sandboxed()
@@ -55,7 +176,9 @@ def main():
 
     todo, screened, added = [], [], []
     for j in fresh:
-        if not (j.get("url") or "").startswith("http"):
+        if manual_only.is_manual_only(j.get("company", "")):
+            print(f"skip  {j['company']} — {j['title']}: manual-only company (apply by hand)")
+        elif not (j.get("url") or "").startswith("http"):
             screened.append(j)  # nothing to apply to
         elif norm_url(j["url"]) in known or match_key(j["company"], j["title"]) in applied:
             screened.append(j)
@@ -64,28 +187,23 @@ def main():
             print(f"skip  {j['company']} — {j['title']}: tracker marks no sponsorship")
         else:
             todo.append(j)
-    # new-grad trackers first: company boards are mostly senior roles
-    todo.sort(key=lambda j: j.get("source") not in ("tracker", "html_table"))
+    todo = screen_order(todo)
     print(f"{len(fresh)} new listing(s); screening {min(len(todo), args.max)} of {len(todo)}")
 
+    failures = LoadFailures()
+    gave_up = 0
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True, env=config.child_env())
         page = browser.new_page()
         for j in todo[: args.max]:
-            try:
-                page.goto(j["url"], wait_until="domcontentloaded", timeout=45000)
-                page.wait_for_timeout(2500)
-                txt = form.page_text(page, 30000)
-                e = answerer.eligibility(txt, j["company"], j["title"])
-                if e.get("page_error") and not form.looks_like_outage(txt):
-                    e["page_error"] = False
-            except Exception as ex:  # noqa: BLE001 — leave it unseen, retry tomorrow
-                print(f"error {j['company']} — {j['title']}: {type(ex).__name__}")
+            got = screen(page, j, failures)
+            if got is None:
                 continue
-            why = gate(e)
-            if why == "PAGE_ERROR":  # outage: leave unseen, retry tomorrow
-                print(f"retry {j['company']} — {j['title']}: page error")
+            if got == "GAVE_UP":  # listed in needs_you.md, never retried
+                screened.append(j)
+                gave_up += 1
                 continue
+            e, why = got
             screened.append(j)
             if why == "CLOSED":
                 why = "posting closed"
@@ -106,11 +224,18 @@ def main():
             }
             added.append(entry)
             print(f"ADD   {e['fit_score']:>3} {j['company']} — {j['title']} ({entry['location']}, {entry['comp'] or 'pay n/a'})")
+        manual = manual_only.load()
+        n_manual = screen_manual_only(page, manual, args.manual_max, failures)
         browser.close()
 
     if args.dry_run:
-        print(f"[dry-run] would add {len(added)}, mark {len(screened)} seen")
+        print(f"[dry-run] would add {len(added)}, mark {len(screened)} seen, "
+              f"save {n_manual} manual-only score(s) to {manual_only.REPORT}, "
+              f"give up on {gave_up} page(s) that failed to load {MAX_LOAD_FAILS} times")
         return
+    failures.save()
+    if n_manual:
+        manual_only.save(manual)
     queue = sorted(queue + added, key=lambda x: -x.get("score", 0))
     auto_apply.save(auto_apply.TO_APPLY, queue)
     if AUTO_APPROVE:
