@@ -207,8 +207,20 @@ entry-level (wage level I/II) tech LCAs. `discover --dry-run` lists
 matches below confidence 1.0, one-word common-English company names whose
 match isn't exact, and declining companies.
 
+Two warnings in `review` and `sponsor NAME`:
+- `⚠ match unconfirmed`: the posting company is one common English word
+  ("Lantern") with no alias. Shown at any confidence, because an exact
+  match can still be an unrelated filer with the same name.
+- `⚠ merged N employers`: the match adds up filings from 2+ FEINs whose
+  names differ beyond legal suffixes and d.b.a. text.
+
+Aliases suppress both. `sponsor-confirm NAME` lists the matched legal
+names, shows the report, asks "Is this the right company? [y/N]", and on
+`y` pins the name to the matched employer in `profile/company_aliases.json`.
+
 ```bash
 python3 job_scout/auto_apply.py sponsor Globex        # legal names, FEINs, top titles/cities, your jobs' boards
+python3 job_scout/auto_apply.py sponsor-confirm Globex # check the match, then save it as an alias
 python3 job_scout/auto_apply.py sponsor Globex --json # the full lookup result
 python3 job_scout/auto_apply.py everify Globex yes    # after checking e-verify.gov/e-verify-employer-search
 ```

@@ -17,6 +17,7 @@ import functools
 import json
 import re
 import sys
+from pathlib import Path
 
 import paths
 
@@ -67,9 +68,23 @@ def _file_aliases(path):
     return {normalize(k): normalize(v) for k, v in raw.items() if not str(k).startswith("_")}
 
 
+def aliases_path():
+    return paths.PROFILE_DIR / ALIASES_FILE
+
+
 def load_aliases():
     """Normalized {variant: canonical} from profile/company_aliases.json ({} if missing)."""
-    return _file_aliases(str(paths.PROFILE_DIR / ALIASES_FILE))
+    return _file_aliases(str(aliases_path()))
+
+
+def pin_alias(variant, canonical, path=None):
+    """Write "variant": "canonical" (both normalized) into the alias file,
+    keeping every other entry, and make the next load_aliases() see it."""
+    path = Path(path or aliases_path())
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    data[normalize(variant)] = normalize(canonical)
+    path.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    _file_aliases.cache_clear()
 
 
 def company_key(name, aliases=None):

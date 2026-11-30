@@ -1,6 +1,7 @@
 """H-1B sponsor history: builder (DOL xlsx + USCIS tsv), lookup matching,
 tiers, SPONSOR_POLICY gate, overrides, and the discover/auto_apply hooks.
 All employers, FEINs and counts are made up."""
+import argparse
 import json
 import zipfile
 from xml.sax.saxutils import escape
@@ -452,14 +453,93 @@ def test_review_warns_on_inexact_one_common_word_match(review_db):
     assert "⚠ match unconfirmed (Lantern Labs, Inc.)" in line
 
 
-def test_review_no_warning_when_exact_two_words_or_aliased(review_db):
-    assert "unconfirmed" not in _line("Kite")             # exact match
-    assert "unconfirmed" not in _line("Lantern Labs")     # exact match
+def test_review_no_warning_for_two_words_aliases_or_no_match(review_db):
+    assert "unconfirmed" not in _line("Lantern Labs")     # two words
     assert "unconfirmed" not in _line("Harbor")           # no match at all ("works" is not generic)
     r = L.lookup("Lantern", db=review_db, overrides=NO_OV)
     assert L.unconfirmed(r, aliases={})
     assert not L.unconfirmed(r, aliases={"lantern": "lantern labs"})   # you added an alias
     assert not L.unconfirmed(L.lookup("Nobody", db=review_db, overrides=NO_OV), aliases={})
+
+
+def test_exact_one_word_match_to_unrelated_filer_warns_until_confirmed(review_db, tmp_path, monkeypatch, capsys):
+    # A one-word brand ("Kite") can be an EXACT match (1.0) to an unrelated
+    # filer with the same name. It must be flagged until you confirm it.
+    import company_key
+    alias_file = tmp_path / "company_aliases.json"
+    alias_file.write_text('{"_comment": "kept", "ia": "initech labs"}')
+    monkeypatch.setattr(company_key, "aliases_path", lambda: alias_file)
+    company_key._file_aliases.cache_clear()
+    try:
+        r = L.lookup("Kite", db=review_db, overrides=NO_OV)
+        assert (r["match"], r["confidence"]) == ("exact", 1.0)
+        assert "⚠ match unconfirmed (Kite LLC)" in _line("Kite")
+
+        answers = iter(["n"])
+        monkeypatch.setattr("builtins.input", lambda _prompt: next(answers))
+        auto_apply.cmd_sponsor_confirm(argparse.Namespace(company=["Kite"]))
+        assert "not changed" in capsys.readouterr().out
+        assert "kite" not in json.loads(alias_file.read_text())
+        assert "unconfirmed" in _line("Kite")
+
+        def eof(_prompt):
+            raise EOFError
+        monkeypatch.setattr("builtins.input", eof)
+        auto_apply.cmd_sponsor_confirm(argparse.Namespace(company=["Kite"]))
+        assert "kite" not in json.loads(alias_file.read_text())
+
+        monkeypatch.setattr("builtins.input", lambda _prompt: "y")
+        auto_apply.cmd_sponsor_confirm(argparse.Namespace(company=["Kite"]))
+        out = capsys.readouterr().out
+        assert out.index("Matched legal names") < out.index("Kite  (key")   # names list first, then the report
+        assert "Kite LLC" in out and "alias saved: 'kite' -> 'kite'" in out
+        saved = json.loads(alias_file.read_text())
+        assert saved == {"_comment": "kept", "ia": "initech labs", "kite": "kite"}   # others kept
+        assert "unconfirmed" not in _line("Kite")
+    finally:
+        company_key._file_aliases.cache_clear()
+
+
+def test_confirm_refuses_without_a_match(review_db):
+    with pytest.raises(SystemExit, match="nothing to confirm"):
+        auto_apply.cmd_sponsor_confirm(argparse.Namespace(company=["Nobody", "Here"]))
+
+
+MERGED = {
+    "_meta": {"uscis_fys": [2026, 2025]},
+    "denverly technologies": rec(["Denverly Technologies, Inc. d.b.a. Zephyr"], tech=5, fein=["111111111"]),
+    "poastly technologies": rec(["Poastly Technologies Inc.", "Poastly Technologies Inc DBA Zephyr Inc"],
+                                tech=1, fein=["222222222"]),
+    "acme": rec(["Acme, Inc."], tech=3, fein=["333333333"]),
+    "acme inc": rec(["ACME INC"], tech=1, fein=["444444444"]),
+    "globex east": rec(["Globex East LLC"], tech=2, fein=["555555555"]),
+    "globex west": rec(["Globex West LLC"], tech=2, fein=["666666666"]),
+}
+
+
+def test_merged_employers_listed_and_warned(monkeypatch, capsys):
+    db = L.DB(json.loads(json.dumps(MERGED)), aliases={})
+    monkeypatch.setattr(L, "load_db", lambda path=None: db)
+    r = L.lookup("Zephyr", db=db, overrides=NO_OV)        # a d.b.a. name shared by two FEINs
+    assert r["match"] == "fein_group"
+    assert [e["key"] for e in r["merged"]] == ["denverly technologies", "poastly technologies"]
+    assert L.merged_label(r).startswith("⚠ merged 2 employers (Denverly Technologies")
+    assert L.merged_label(r, show=1).endswith("; +1 more)")
+    assert "⚠ merged 2 employers" in _line("Zephyr")
+    auto_apply.cmd_sponsor(argparse.Namespace(company=["Zephyr"], json=False))
+    out = capsys.readouterr().out
+    assert "⚠ merged 2 employers" in out and "Poastly Technologies Inc." in out
+
+
+def test_not_merged_when_names_differ_only_by_suffix_or_aliases_group_them():
+    db = L.DB(json.loads(json.dumps(MERGED)), aliases={})
+    r = L.lookup("Acme", db=db, overrides=NO_OV)          # "Acme, Inc." vs "ACME INC": one employer
+    assert len(r["records"]) == 2 and r["merged"] == []
+    db = L.DB(json.loads(json.dumps(MERGED)), aliases={"globex east": "globex", "globex west": "globex"})
+    r = L.lookup("Globex", db=db, overrides=NO_OV)        # you grouped them with aliases
+    assert len(r["records"]) == 2 and r["merged"] == []
+    db = L.DB(json.loads(json.dumps(MERGED)), aliases={"zephyr": "zephyr"})
+    assert L.lookup("Zephyr", db=db, overrides=NO_OV)["merged"] == []   # an alias for the name
 
 
 def test_review_shows_trend_arrow_and_entry_count(review_db):

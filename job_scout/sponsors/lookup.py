@@ -37,7 +37,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "job_scout"))
 import paths  # noqa: E402
-from company_key import load_aliases, normalize, split_dba  # noqa: E402
+from company_key import load_aliases, normalize, pin_alias, split_dba  # noqa: E402
 
 # Settings from .env, read the way fetch_jobs.py does: only these keys, the
 # shell's environment wins, and nothing secret enters this process.
@@ -293,8 +293,8 @@ def lookup(company, db=None, overrides=None):
     q0 = normalize(split_dba(company or "")[0])
     q = aliases.get(q0, q0)
     res = {"company": company, "key": q, "tier": "not_found", "evidence": "", "matched_name": "",
-           "match": None, "confidence": 0.0, "records": [], "totals": None, "flags": [],
-           "everify": everify(company, ov, aliases)}
+           "match": None, "confidence": 0.0, "records": [], "totals": None, "flags": [], "merged": [],
+           "pin": None, "aliased": q0 in aliases, "everify": everify(company, ov, aliases)}
     if db is None:
         res.update(match="no_db", evidence="sponsors.json not built")
     elif q:
@@ -310,7 +310,9 @@ def lookup(company, db=None, overrides=None):
             res.update(tier=tier, evidence=_evidence(db, tot), totals=tot, records=keys,
                        match="alias" if how == "exact" and q != q0 else how, confidence=conf,
                        matched_name=(db.records[main].get("names") or [main])[0],
-                       flags=[DECLINE_FLAG] if declining(db, tot) else [])
+                       flags=[DECLINE_FLAG] if declining(db, tot) else [],
+                       merged=[] if q0 in aliases else merged_employers(db, keys),
+                       pin=db._canon(normalize(main)))
         else:
             res["evidence"] = "no H-1B record matched"
     allow = {_key(n, aliases) for n in ov["allow"]}
@@ -322,11 +324,41 @@ def lookup(company, db=None, overrides=None):
     return res
 
 
+def merged_employers(db, keys):
+    """The distinct employers a match adds together, when there are 2+ of
+    them across 2+ FEINs: [{key, names, fein_count}], else []. Names that
+    differ only in legal suffixes or d.b.a. text share a key, so they are one
+    employer; records joined on purpose by company_aliases.json don't count."""
+    by = {}
+    for k in keys:
+        nk = normalize(k)
+        if nk in db.aliases:  # you grouped these yourself
+            continue
+        r = db.records[k]
+        e = by.setdefault(nk, {"key": nk, "names": [], "fein_count": 0})
+        e["names"] += [n for n in r.get("names", []) if n not in e["names"]]
+        e["fein_count"] += r.get("fein_count", len(r.get("fein") or []))
+    if len(by) < 2 or sum(e["fein_count"] for e in by.values()) < 2:
+        return []
+    return sorted(by.values(), key=lambda e: -e["fein_count"])
+
+
+def merged_label(res, show=2):
+    """"⚠ merged 3 employers (A; B; +1 more)" for a review line ("" if not merged)."""
+    m = res.get("merged") or []
+    if not m:
+        return ""
+    names = [e["names"][0] if e["names"] else e["key"] for e in m]
+    more = f"; +{len(names) - show} more" if len(names) > show else ""
+    return f"⚠ merged {len(m)} employers ({'; '.join(names[:show])}{more})"
+
+
 def unconfirmed(res, aliases=None):
     """True when a match needs a human check: the posting company is one common
-    English word, the match isn't exact (confidence < 1.0), and
-    company_aliases.json has no entry for it."""
-    if not res.get("match") or res["match"] == "no_db" or res.get("confidence", 0) >= 1.0:
+    English word and company_aliases.json has no entry for it. Any confidence,
+    exact matches included: a one-word brand can equal an unrelated filer's
+    name. `auto_apply.py sponsor-confirm NAME` adds the alias."""
+    if not res.get("match") or res["match"] == "no_db":
         return False
     if not common_word(res["company"]):
         return False
@@ -335,6 +367,17 @@ def unconfirmed(res, aliases=None):
 
 
 UNCONFIRMED = "⚠ match unconfirmed"
+
+
+def confirm(res, path=None):
+    """Pin the posting name to the matched employer in company_aliases.json:
+    "<name>": "<matched employer key>". Returns (variant, canonical)."""
+    if not res.get("pin"):
+        raise ValueError(f"no match to confirm for {res.get('company')!r}")
+    variant = normalize(split_dba(res["company"] or "")[0])
+    pin_alias(variant, res["pin"], path)
+    _CACHE.clear()  # the DB holds the old aliases
+    return variant, res["pin"]
 
 
 def denied(company, overrides=None):
