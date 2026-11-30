@@ -216,6 +216,7 @@ Jobs on sites without a form adapter are listed in `data/needs_you.md`.
 | `RUNNER_ALLOW_UNKNOWN_PAY` | `1` | Apply when no pay is stated |
 | `RUNNER_MIN_SCORE` | `40` | Minimum fit score to queue |
 | `RUNNER_DISCOVER_MAX` | `60` | Postings screened per pass |
+| `MANUAL_ONLY_SCREEN_MAX` | `15` | Manual-only postings fit-scored per pass (listed in `data/manual_only.md`, never applied to) |
 | `RUNNER_AUTO_APPROVE_DISCOVERED` | `0` | `1` = approve what passes screening automatically |
 | `RUNNER_HEADLESS` | `1` | `0` shows the browser |
 | `GMAIL_ADDRESS` / `GMAIL_APP_PASSWORD` | — | Gmail via App Password (see above) |
@@ -225,6 +226,7 @@ Jobs on sites without a form adapter are listed in `data/needs_you.md`.
 
 ```
 job_scout/fetch_jobs.py      listing sources + filters
+job_scout/manual_only.py     companies you apply to by hand -> data/manual_only.md
 job_scout/auto_apply.py      approval queue / apply log CLI
 job_scout/runner/discover.py screen new postings -> queue
 job_scout/runner/run.py      apply to approved jobs (Greenhouse/Ashby/Lever)

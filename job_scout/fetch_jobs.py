@@ -11,7 +11,8 @@ Sources (all public, no auth):
   - Jobright personalised recommendations (your session in secrets/, optional)
 
 Which boards/pages, and the title/location filters, come from
-profile/search.json. Jobs already recorded in data/seen.json (a prior run) are dropped before
+profile/search.json. Jobs at manual_only_companies go to data/manual_only.md
+(see manual_only.py) instead of the output. Jobs already recorded in data/seen.json (a prior run) are dropped before
 writing output, so repeat runs only surface genuinely new listings.
 
 Stdlib only. Failures per-source are tolerated and reported, never fatal.
@@ -23,6 +24,7 @@ import urllib.request
 from datetime import date
 
 import ats_hosts
+import manual_only
 import paths
 import seen_store
 
@@ -34,7 +36,8 @@ UA = {"User-Agent": "Mozilla/5.0 (job-autopilot personal script)"}
 INCLUDE = re.compile(CFG["title_include_regex"])
 EXCLUDE = re.compile(CFG["title_exclude_regex"])
 US_LOC = re.compile(CFG["us_location_regex"])
-EXCLUDED_COMPANIES = {c.strip().lower() for c in CFG.get("excluded_companies", [])}
+EXCLUDED_COMPANIES = CFG.get("excluded_companies", [])
+MANUAL_ONLY = CFG.get("manual_only_companies", [])
 
 
 def get(url, timeout=20):
@@ -45,9 +48,8 @@ def get(url, timeout=20):
 
 def keep(title, location, company=""):
     # whole-word match, not equality — "TikTok USDS" / "TikTok Inc." must
-    # count as TikTok
-    c = (company or "").strip().lower()
-    if any(re.search(rf"\b{re.escape(x)}\b", c) for x in EXCLUDED_COMPANIES):
+    # count as TikTok (same matching as manual_only_companies)
+    if manual_only.company_matches(company, EXCLUDED_COMPANIES):
         return False
     if not INCLUDE.search(title or ""):
         return False
@@ -93,7 +95,7 @@ def fetch_greenhouse(token):
     out = []
     for j in data.get("jobs", []):
         loc = (j.get("location") or {}).get("name", "")
-        if keep(j.get("title", ""), loc, token):
+        if keep(j.get("title", ""), loc, company_name(token)):
             url = j.get("absolute_url", "")
             if ats_hosts.ats_for(url) != "greenhouse" and j.get("id"):
                 # absolute_url is the company's own careers site (no form the
@@ -119,7 +121,7 @@ def fetch_ashby(org):
                                     addr.get("addressCountry", "")) if p)
         if j.get("isRemote"):
             loc = f"Remote — {loc}" if loc else "Remote"
-        if keep(j.get("title", ""), loc, org):
+        if keep(j.get("title", ""), loc, company_name(org)):
             out.append({"source": f"ashby/{org}", "company": company_name(org),
                         "title": j["title"], "location": loc,
                         "url": j.get("jobUrl", ""), "h1b_sponsorship": "unknown",
@@ -132,7 +134,7 @@ def fetch_lever(org):
     out = []
     for j in data:
         loc = (j.get("categories") or {}).get("location", "")
-        if keep(j.get("text", ""), loc, org):
+        if keep(j.get("text", ""), loc, company_name(org)):
             out.append({"source": f"lever/{org}", "company": company_name(org),
                         "title": j["text"], "location": loc,
                         "url": j.get("hostedUrl", ""), "h1b_sponsorship": "unknown",
@@ -407,6 +409,16 @@ def main():
         else:
             safe.append(r)
     deduped = safe
+
+    # manual-only companies (you apply by hand): listed in data/manual_only.md,
+    # never written to latest.json, so they can't reach the queue
+    manual = [r for r in deduped if manual_only.company_matches(r["company"], MANUAL_ONLY)]
+    deduped = [r for r in deduped if not manual_only.company_matches(r["company"], MANUAL_ONLY)]
+    listed = manual_only.load()
+    new_manual = manual_only.add_found(manual, listed)
+    manual_only.save(listed)
+    report.append(f"manual-only (apply by hand): {len(manual)} found, {len(new_manual)} new, "
+                  f"{len(listed)} listed in {manual_only.REPORT}")
 
     # drop anything already processed in a previous run
     seen_store_data = seen_store.load()
