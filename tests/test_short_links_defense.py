@@ -100,24 +100,82 @@ def test_short_link_section_lists_given_up(tmp_path, monkeypatch):
 NAMES = ["Vandelay Defense", "Initech Federal", "The Aerospace Corporation"]
 
 
-@pytest.mark.parametrize("company,title,hit", [
-    ("Vandelay Defense", "Software Engineer", True),
-    ("Vandelay Defense Systems, Inc.", "Software Engineer", True),
-    ("Initech Federal", "Data Engineer", True),
-    ("Aerospace", "Embedded Engineer", True),                      # same company_key as The Aerospace Corporation
-    ("Globex Aerospace", "Embedded Engineer", False),              # a different company
-    ("Globex", "Forward Deployed Engineer - US Government", True),
-    ("Globex", "Software Engineer (TS/SCI)", True),
-    ("Globex", "Software Engineer, Secret Clearance Required", True),
-    ("Globex", "Software Engineer - Federal", True),
-    ("Globex", "U.S. Person Required - Backend Engineer", True),
-    ("Globex", "Software Engineer, Public Sector", True),
-    ("Globex", "Software Engineer", False),
-    ("Globex", "Data Governance Engineer", False),
-    ("Globex", "Secrets Management Engineer", False),
+SKIP, FLAG = "skip", "flag"
+
+
+@pytest.mark.parametrize("company,title,want", [
+    ("Vandelay Defense", "Software Engineer", SKIP),
+    ("Vandelay Defense Systems, Inc.", "Software Engineer", SKIP),
+    ("Initech Federal", "Data Engineer", SKIP),
+    ("Aerospace", "Embedded Engineer", SKIP),                      # same company_key as The Aerospace Corporation
+    ("Globex Aerospace", "Embedded Engineer", None),               # a different company
+    ("Globex", "Software Engineer (TS/SCI)", SKIP),
+    ("Globex", "Software Engineer, Secret Clearance Required", SKIP),
+    ("Globex", "Top Secret Cleared Backend Engineer", SKIP),
+    ("Globex", "Software Engineer - Public Trust", SKIP),
+    ("Globex", "U.S. Person Required - Backend Engineer", SKIP),
+    ("Globex", "Software Engineer (US Citizenship Required)", SKIP),
+    ("Globex", "ITAR Embedded Engineer", SKIP),
+    ("Globex", "Software Engineer, DoD Programs", SKIP),
+    # soft terms: kept, screened as usual, flagged defense_maybe
+    ("Globex", "Software Engineer, Fraud Defense", FLAG),
+    ("Globex", "Threat Defense Engineer", FLAG),
+    ("Globex", "Abuse Defense Engineer", FLAG),
+    ("Globex", "Software Engineer, Government Products", FLAG),
+    ("Globex", "Software Engineer, Federal Reserve Payments", FLAG),
+    ("Globex", "Federal Solutions Engineer", FLAG),
+    ("Globex", "Forward Deployed Engineer - US Government", FLAG),
+    ("Globex", "Cloud Engineer, Gov Cloud", FLAG),
+    ("Globex", "Software Engineer, National Security", FLAG),
+    ("Globex", "Software Engineer, Public Sector", FLAG),
+    ("Globex", "Software Engineer", None),
+    ("Globex", "Data Governance Engineer", None),
+    ("Globex", "Secrets Management Engineer", None),
 ])
-def test_defense_reason(company, title, hit):
-    assert bool(defense.reason(company, title, NAMES)) is hit
+def test_defense_skip_or_flag(company, title, want):
+    got = SKIP if defense.reason(company, title, NAMES) else FLAG if defense.maybe(title) else None
+    assert got == want
+
+
+def test_discover_keeps_and_flags_soft_titles_without_marking_seen(monkeypatch, tmp_path):
+    """The real discover loop: a soft-term job goes on to screening with the
+    defense_maybe flag; only the hard-term job is skipped and marked seen."""
+    import json
+    jobs = [J(1, "https://jobs.lever.co/globex/1", title="Software Engineer, Fraud Defense"),
+            J(2, "https://jobs.lever.co/globex/2", title="Federal Solutions Engineer"),
+            J(3, "https://jobs.lever.co/globex/3", title="Engineer (TS/SCI)")]
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "latest.json").write_text(json.dumps({"jobs": jobs}))
+    monkeypatch.setattr(discover.config.paths, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(discover, "NEEDS_SPONSOR", True)
+    monkeypatch.setattr(defense, "names", lambda: [])
+    monkeypatch.setattr(discover.answerer, "assert_sandboxed", lambda: None)
+    monkeypatch.setattr(discover.subprocess, "run", lambda *a, **k: None)
+    for f in ("TO_APPLY", "APPROVALS", "APPLICATIONS"):
+        monkeypatch.setattr(discover.auto_apply, f, tmp_path / f"{f}.json")
+    monkeypatch.setattr(discover, "sponsor_check", lambda todo: (todo, [], []))
+    monkeypatch.setattr(discover, "sponsor_report", lambda *a: None)
+    got = {}
+
+    class Stop(Exception):
+        pass
+
+    def stop(todo):  # capture what would be screened, then end the run
+        got["todo"] = todo
+        raise Stop
+    monkeypatch.setattr(discover, "screen_order", stop)
+    monkeypatch.setattr(discover.sys, "argv", ["discover", "--dry-run"])
+    with pytest.raises(Stop):
+        discover.main()
+    titles = {j["title"]: j.get("red_flags") for j in got["todo"]}
+    assert titles == {"Software Engineer, Fraud Defense 1": ["defense_maybe"],
+                      "Federal Solutions Engineer 2": ["defense_maybe"]}
+
+
+def test_defense_maybe_is_a_gating_flag():
+    from auto_apply import GATING_FLAGS
+    assert defense.FLAG in GATING_FLAGS
 
 
 def test_defense_report(tmp_path, monkeypatch):

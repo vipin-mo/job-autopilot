@@ -24,7 +24,8 @@
    "short_link_hosts") are resolved to the real job URL (short_links.py;
    unresolvable after 3 runs -> needs_you.md), and, if you need
    sponsorship, defense / clearance jobs are skipped and listed in
-   data/defense.md (defense.py).
+   data/defense.md, and titles with only a soft term ("Federal") get the
+   gating flag defense_maybe (defense.py).
 4. Jobs at manual_only_companies never enter the queue: fetch_jobs.py lists
    them in data/manual_only.md, and up to MANUAL_ONLY_SCREEN_MAX unscreened
    ones per run get a fit score and one-line evidence there (not saved with
@@ -263,6 +264,16 @@ def short_link_section(links):
         "Open them yourself.\n\n" + "\n".join(lines) if lines else "")
 
 
+def flag_defense_maybe(j):
+    """Add the defense_maybe flag if the title has a soft defense term
+    ("Federal", "Government"); the job is still screened. True if flagged."""
+    why = defense.maybe(j.get("title", ""))
+    if why:
+        j["red_flags"] = sorted(set((j.get("red_flags") or []) + [defense.FLAG]))
+        print(f"flag  {j['company']} — {j['title']}: {defense.FLAG} ({why}; screened as usual)")
+    return bool(why)
+
+
 def seen_keys(jobs):
     """The jobs plus, for resolved short links, a copy under the short URL:
     fetch_jobs sees the short link again next run and must find it seen."""
@@ -288,7 +299,7 @@ def main():
     known = {norm_url(j["url"]) for j in queue if j.get("url")}
     applied = set(apps)
 
-    todo, screened, added, defense_skipped = [], [], [], []
+    todo, screened, added, defense_skipped, defense_flagged = [], [], [], [], []
     for j in fresh:
         why_defense = NEEDS_SPONSOR and defense.reason(j.get("company", ""), j.get("title", ""))
         if manual_only.is_manual_only(j.get("company", "")):
@@ -305,11 +316,14 @@ def main():
             screened.append(j)
             print(f"skip  {j['company']} — {j['title']}: tracker marks no sponsorship")
         else:
+            if NEEDS_SPONSOR and flag_defense_maybe(j):
+                defense_flagged.append(j)
             todo.append(j)
     links = short_links.load()
     todo, link_counts = resolve_short_links(todo, known, screened, links)
     print(f"short links: {link_counts['resolved']} resolved, {link_counts['retry']} retry next run, "
-          f"{link_counts['gave_up']} given up; defense/clearance skipped: {len(defense_skipped)}")
+          f"{link_counts['gave_up']} given up; defense/clearance skipped: {len(defense_skipped)}, "
+          f"flagged {defense.FLAG}: {len(defense_flagged)}")
     if NEEDS_SPONSOR:
         checked = list(todo)
         todo, sponsor_skipped, results = sponsor_check(todo)
