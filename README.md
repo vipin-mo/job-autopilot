@@ -139,7 +139,9 @@ skips that day's pass.
 
 By default, jobs that pass screening still wait for your approval
 (`RUNNER_AUTO_APPROVE_DISCOVERED=0`). Set it to `1` to let discovery approve
-them, up to `JOB_DAILY_CAP` submissions per day.
+them, up to `JOB_DAILY_CAP` submissions per day. A job with a gating red
+flag (`no_h1b_history`, `defense_maybe`, `no_opt`, `requires_clearance`, ...)
+is never auto-approved; it waits for you in `review`.
 
 ## Tests
 
@@ -331,7 +333,7 @@ flags: `approve --top` skips them, but you can still approve by number.
 | `MANUAL_ONLY_SCREEN_MAX` | `15` | Manual-only postings fit-scored per pass (listed in `data/manual_only.md`, never applied to) |
 | `MAX_POSTING_AGE_DAYS` | `30` | Drop tracker/Jobright postings older than this (undated ones are kept) |
 | `MAX_POSTING_AGE_DAYS_BOARDS` | `60` | Same for your own Greenhouse/Ashby/Lever boards |
-| `RUNNER_AUTO_APPROVE_DISCOVERED` | `0` | `1` = approve what passes screening automatically |
+| `RUNNER_AUTO_APPROVE_DISCOVERED` | `0` | `1` = approve what passes screening automatically (never a job with a gating flag) |
 | `SPONSOR_POLICY` | `balanced` | `strict`: skip no-record and `deny` companies; `balanced`: skip `deny`, flag no-record ones `no_h1b_history`; `off`: info only |
 | `SPONSOR_STRONG_USCIS` / `SPONSOR_STRONG_LCA` | `5` / `10` | `strong` needs both, in the same latest-2-FY window: this many USCIS initial approvals and tech LCAs |
 | `RUNNER_HEADLESS` | `1` | `0` shows the browser |

@@ -12,7 +12,8 @@
    score from profile/rubric.md.
 3. Passing jobs (score >= RUNNER_MIN_SCORE) go into data/to_apply.json and, with
    RUNNER_AUTO_APPROVE_DISCOVERED=1, straight into approvals.json so the
-   runner applies to them. Everything screened is marked in seen.json.
+   runner applies to them (never a job with a GATING_FLAGS red flag: those
+   wait for your review). Everything screened is marked in seen.json.
    Before screening (no model call), each company is checked against public
    H-1B records (sponsors/lookup.py, data/sponsors.json) when you need
    sponsorship: SPONSOR_POLICY skips "deny" overrides (and, if strict,
@@ -283,6 +284,23 @@ def flag_defense_maybe(j):
     return bool(why)
 
 
+def auto_approve(added, approvals):
+    """RUNNER_AUTO_APPROVE_DISCOVERED=1: approve the new jobs, in place,
+    except any with a GATING_FLAGS red flag (no_h1b_history, defense_maybe,
+    ...): those wait in `auto_apply.py review` for you. Returns the held jobs."""
+    held = []
+    for a in added:
+        gating = sorted(auto_apply.GATING_FLAGS & set(a.get("red_flags") or []))
+        if gating:
+            held.append(a)
+            print(f"hold  {a['company']} — {a['title']}: not auto-approved ({', '.join(gating)}); review it")
+            continue
+        approvals[norm_url(a["url"])] = {"decision": "approve", "date": auto_apply.now(),
+                                         "url": a["url"], "company": a["company"],
+                                         "title": a["title"], "by": "discover (auto)"}
+    return held
+
+
 def seen_keys(jobs):
     """The jobs plus, for resolved short links, a copy under the short URL:
     fetch_jobs sees the short link again next run and must find it seen."""
@@ -400,13 +418,11 @@ def main():
     queue = sorted(queue + added, key=lambda x: -x.get("score", 0))
     auto_apply.save(auto_apply.TO_APPLY, queue)
     if AUTO_APPROVE:
-        for a in added:
-            approvals[norm_url(a["url"])] = {"decision": "approve", "date": auto_apply.now(),
-                                             "url": a["url"], "company": a["company"],
-                                             "title": a["title"], "by": "discover (auto)"}
+        auto_approve(added, approvals)
         auto_apply.save(auto_apply.APPROVALS, approvals)
     seen_store.mark(seen_keys(screened))
-    print(f"added {len(added)} job(s){' (approved)' if AUTO_APPROVE else ''}; marked {len(screened)} seen")
+    print(f"added {len(added)} job(s){' (approved unless flagged)' if AUTO_APPROVE else ''}; "
+          f"marked {len(screened)} seen")
 
 
 if __name__ == "__main__":

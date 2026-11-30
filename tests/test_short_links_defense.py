@@ -214,3 +214,19 @@ def test_defense_report(tmp_path, monkeypatch):
     md = (tmp_path / "defense.md").read_text()
     assert "Engineer (TS/SCI) 1" in md and "title says 'TS/SCI'" in md and "again" not in md
     assert defense.load() == store
+
+
+def test_auto_approve_holds_gating_flags(capsys):
+    from auto_apply import GATING_FLAGS
+    added = [dict(J(1, "https://jobs.lever.co/globex/1"), red_flags=[]),
+             dict(J(2, "https://jobs.lever.co/globex/2"), red_flags=["defense_maybe"]),
+             dict(J(3, "https://jobs.lever.co/globex/3"), red_flags=["no_h1b_history", "h1b_declining"]),
+             dict(J(4, "https://jobs.lever.co/globex/4"), red_flags=["h1b_declining"])]   # info only
+    approvals = {}
+    held = discover.auto_approve(added, approvals)
+    assert sorted(a["url"] for a in approvals.values()) == ["https://jobs.lever.co/globex/1",
+                                                           "https://jobs.lever.co/globex/4"]
+    assert [j["title"] for j in held] == ["Software Engineer 2", "Software Engineer 3"]
+    assert "not auto-approved (defense_maybe)" in capsys.readouterr().out
+    for flag in GATING_FLAGS:   # every gating flag holds a job
+        assert discover.auto_approve([dict(J(5, "https://jobs.lever.co/globex/5"), red_flags=[flag])], {})
