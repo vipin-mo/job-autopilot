@@ -13,6 +13,22 @@
 3. Passing jobs (score >= RUNNER_MIN_SCORE) go into data/to_apply.json and, with
    RUNNER_AUTO_APPROVE_DISCOVERED=1, straight into approvals.json so the
    runner applies to them. Everything screened is marked in seen.json.
+   Before screening (no model call), each company is checked against public
+   H-1B records (sponsors/lookup.py, data/sponsors.json) when you need
+   sponsorship: SPONSOR_POLICY skips "deny" overrides (and, if strict,
+   companies with no record) and flags no-record ones no_h1b_history.
+   Screening order: sponsor tier (strong, some, not_found), then newest
+   posting, then your hand-picked boards before trackers. A posting whose page fails to load 3 times (across
+   runs) is listed in data/needs_you.md and marked seen.
+   Also before screening: tracker short links (search.json
+   "short_link_hosts") are resolved to the real job URL (short_links.py;
+   unresolvable after 3 runs -> needs_you.md), and, if you need
+   sponsorship, defense / clearance jobs are skipped and listed in
+   data/defense.md (defense.py).
+4. Jobs at manual_only_companies never enter the queue: fetch_jobs.py lists
+   them in data/manual_only.md, and up to MANUAL_ONLY_SCREEN_MAX unscreened
+   ones per run get a fit score and one-line evidence there (not saved with
+   --dry-run). You apply to those by hand.
 """
 import argparse
 import datetime as dt
@@ -27,19 +43,238 @@ from .run import NEEDS_SPONSOR, gate
 
 sys.path.insert(0, str(config.ROOT / "job_scout"))
 import auto_apply  # noqa: E402
+import defense  # noqa: E402
+import manual_only  # noqa: E402
+import needs_you  # noqa: E402
 import seen_store  # noqa: E402
+import short_links  # noqa: E402
+from sponsors import lookup as sponsors  # noqa: E402
 from apply_tracking import norm_url  # noqa: E402
 from match_key import key as match_key  # noqa: E402
 
 MAX_SCREEN = int(config.get("RUNNER_DISCOVER_MAX", "60"))
 MIN_SCORE = int(config.get("RUNNER_MIN_SCORE", "40"))
 AUTO_APPROVE = config.get("RUNNER_AUTO_APPROVE_DISCOVERED", "0") == "1"
+MANUAL_MAX = int(config.get("MANUAL_ONLY_SCREEN_MAX", "15"))
+MAX_LOAD_FAILS = 3
+
+
+class LoadFailures:
+    """Postings whose page wouldn't load, across runs (data/load_failures.json).
+    After MAX_LOAD_FAILS tries a job is given up on: listed in needs_you.md
+    and marked seen (manual-only jobs get a flag in manual_only.md instead).
+    Only load failures count; a model error is retried without counting.
+    Nothing here tries to get around bot checks: a page that blocks the
+    headless browser simply ends up on your list."""
+    PATH = config.paths.DATA_DIR / "load_failures.json"
+
+    def __init__(self, path=None):
+        self.path = path or self.PATH
+        self.data = json.loads(self.path.read_text()) if self.path.exists() else {}
+
+    def failed(self, j, reason, today=None):
+        """Count one failed load; True when the job should now be given up on."""
+        e = self.data.setdefault(seen_store.key_for(j), {
+            "company": j.get("company", ""), "title": j.get("title", ""), "url": j.get("url", ""), "count": 0})
+        e.update(count=e["count"] + 1, reason=reason, last_try=today or dt.date.today().isoformat())
+        if e["count"] >= MAX_LOAD_FAILS and not e.get("gave_up"):
+            e["gave_up"] = e["last_try"]
+            return True
+        return False
+
+    def loaded(self, j):
+        self.data.pop(seen_store.key_for(j), None)
+
+    def gave_up(self):
+        return sorted((e for e in self.data.values() if e.get("gave_up")),
+                      key=lambda e: e["gave_up"], reverse=True)
+
+    def save(self):
+        self.path.write_text(json.dumps(self.data, indent=1, sort_keys=True, ensure_ascii=False))
+        lines = [f"- [ ] **{e['company']}** — {e['title']} (gave up {e['gave_up']} after {e['count']} tries: "
+                 f"{e['reason']})\n      {e['url']}" for e in self.gave_up()]
+        needs_you.write_section(
+            "page-failures", f"Postings that wouldn't load ({MAX_LOAD_FAILS} tries)",
+            "discover stopped retrying these and marked them seen. Open them yourself; "
+            "the site may block automated browsers.\n\n" + "\n".join(lines) if lines else "")
+
+
+BOARD_SOURCES = ("greenhouse", "ashby", "lever")
+
+
+def screen_order(jobs):
+    """Sponsor tier first (strong, some, not_found; no lookup sorts with
+    not_found), then newest posting, undated last; ties go to your hand-picked
+    boards (search.json greenhouse/ashby/lever lists) before trackers and Jobright."""
+    def key(j):
+        tier = j.get("sponsor_tier", "not_found")
+        posted = j.get("posted") or ""
+        board = (j.get("source") or "").split("/")[0] in BOARD_SOURCES
+        return (sponsors.TIERS.index(tier) if tier in sponsors.TIERS else len(sponsors.TIERS),
+                not posted, -dt.date.fromisoformat(posted).toordinal() if posted else 0, not board)
+    return sorted(jobs, key=key)
+
+
+def sponsor_check(jobs, policy=None, lookup=None):
+    """Look up each job's company in the H-1B records, in place: sets
+    sponsor_tier / sponsor_evidence / sponsor_match and adds the
+    no_h1b_history flag where SPONSOR_POLICY says so. Returns
+    (kept jobs, [(job, reason)] skipped, [lookup results])."""
+    policy = policy or sponsors.policy()
+    lookup = lookup or sponsors.lookup
+    kept, skipped, results, memo = [], [], [], {}
+    for j in jobs:
+        c = j.get("company", "")
+        if c not in memo:
+            memo[c] = lookup(c)
+            results.append(memo[c])
+        r = memo[c]
+        j["sponsor_tier"], j["sponsor_evidence"] = r["tier"], r["evidence"]
+        j["sponsor_match"] = {"name": r["matched_name"], "how": r["match"], "confidence": r["confidence"]}
+        action = sponsors.gate(r, policy)
+        if action == "skip":
+            skipped.append((j, f"H1B:{r['tier']} (SPONSOR_POLICY={policy})"))
+            continue
+        extra = list(r.get("flags") or []) + ([sponsors.FLAG] if action == "flag" else [])
+        if extra:
+            j["red_flags"] = sorted(set((j.get("red_flags") or []) + extra))
+        kept.append(j)
+    return kept, skipped, results
+
+
+def sponsor_report(jobs, results, dry_run, n=15):
+    tiers, per_job = {}, {}
+    for r in results:
+        tiers[r["tier"]] = tiers.get(r["tier"], 0) + 1
+    for j in jobs:
+        per_job[j["sponsor_tier"]] = per_job.get(j["sponsor_tier"], 0) + 1
+    if any(r["match"] == "no_db" for r in results):
+        print("WARNING: data/sponsors.json not built (bash scripts/build_sponsors.sh): "
+              "no sponsor tiers, nothing flagged")
+    print("sponsor tiers, jobs (companies): " + ", ".join(
+        f"{t} {per_job.get(t, 0)} ({tiers.get(t, 0)})" for t in (*sponsors.TIERS, "deny")))
+    if dry_run:
+        low = sorted((r for r in results if r["match"] and r["match"] != "no_db" and r["confidence"] < 1.0),
+                     key=lambda r: r["confidence"])[:n]
+        if low:
+            print("matches with confidence < 1.0 (check with auto_apply.py sponsor NAME), lowest first:")
+        for r in low:
+            print(f"  {r['confidence']:.3f} {r['match']:<10} {r['company']!r} -> {r['matched_name']!r}: {r['tier']}")
+        common = [r for r in results if sponsors.unconfirmed(r)]
+        if common:
+            print("one common English word, match not exact, no alias (check these first):")
+        for r in sorted(common, key=lambda r: r["company"].lower()):
+            print(f"  {r['confidence']:.3f} {r['match']:<10} {r['company']!r} -> {r['matched_name']!r}: {r['tier']}")
+        down = [r for r in results if sponsors.DECLINE_FLAG in (r.get("flags") or [])]
+        if down:
+            print(f"{sponsors.DECLINE_FLAG}: " + "; ".join(f"{r['company']} ({r['evidence']})" for r in down))
+
+
+def screen(page, j, failures):
+    """Open the live posting and screen it. Returns (eligibility, gate reason);
+    "GAVE_UP" when its page has now failed to load MAX_LOAD_FAILS times; or
+    None to leave it for a later run (load failure below the limit, model error)."""
+    label = f"{j['company']} — {j['title']}"
+    try:
+        page.goto(j["url"], wait_until="domcontentloaded", timeout=45000)
+        page.wait_for_timeout(2500)
+        txt = form.page_text(page, 30000)
+    except Exception as ex:  # noqa: BLE001 — page didn't load
+        return _load_failed(j, failures, f"{type(ex).__name__}: {str(ex).splitlines()[0][:120] if str(ex) else ''}")
+    try:
+        e = answerer.eligibility(txt, j["company"], j["title"])
+    except Exception as ex:  # noqa: BLE001 — model error: not the page's fault, retry next run
+        print(f"error {label}: {type(ex).__name__} (model; retried next run)")
+        return None
+    if e.get("page_error") and not form.looks_like_outage(txt):
+        e["page_error"] = False
+    why = gate(e)
+    if why == "PAGE_ERROR":  # outage page
+        return _load_failed(j, failures, "page error / outage")
+    failures.loaded(j)
+    return e, why
+
+
+def _load_failed(j, failures, reason):
+    label = f"{j['company']} — {j['title']}"
+    if failures.failed(j, reason):
+        print(f"gave up {label}: page didn't load {MAX_LOAD_FAILS} times ({reason}) -> needs_you.md")
+        return "GAVE_UP"
+    print(f"retry {label}: {reason} (try {failures.data[seen_store.key_for(j)]['count']}/{MAX_LOAD_FAILS})")
+    return None
+
+
+def screen_manual_only(page, store, n, failures):
+    """Fit-score up to n unscreened manual-only jobs, in place. Never queues."""
+    done = 0
+    for m in manual_only.pending(store, n):
+        got = screen(page, m, failures)
+        if got is None:
+            continue
+        if got == "GAVE_UP":
+            manual_only.record_screen(m, None, "", f"page didn't load ({MAX_LOAD_FAILS} tries)")
+            done += 1
+            continue
+        e, why = got
+        flags = "posting closed" if why == "CLOSED" else (why or "").split(" — ")[0]
+        manual_only.record_screen(m, e["fit_score"], e["evidence"], flags)
+        m["red_flags"] = sorted(set((m.get("red_flags") or []) + (e.get("red_flags") or [])))
+        done += 1
+        print(f"MANUAL {e['fit_score']:>3} {m['company']} — {m['title']}{f' [{flags}]' if flags else ''}")
+    return done
+
+
+def resolve_short_links(todo, known, screened, links, follow=None):
+    """Replace tracker short links in `todo` with the real job URL (see
+    short_links.py). Returns (todo, counts). Jobs whose link won't resolve
+    wait for the next run; after short_links.MAX_FAILS runs they are marked
+    seen (listed in needs_you.md). A resolved job already in the queue, or
+    twice in this batch, is marked seen instead of screened again."""
+    short = [j for j in todo if short_links.is_short(j["url"])]
+    if not short:
+        return todo, {"resolved": 0, "retry": 0, "gave_up": 0}
+    resolved, retry, lost = short_links.resolve_jobs(short, links, follow=follow)
+    out, taken = [], set(known)
+    for j in todo:
+        if j in retry:
+            continue
+        if j in lost:
+            screened.append(j)
+            print(f"gave up {j['company']} — {j['title']}: short link won't resolve "
+                  f"({j['short_link_error']}) -> needs_you.md")
+            continue
+        nu = norm_url(j["url"])
+        if nu in taken:  # same job as one already queued or in this batch
+            screened.append(j)
+            continue
+        taken.add(nu)
+        out.append(j)
+    for j in retry:
+        print(f"retry {j['company']} — {j['title']}: short link not resolved ({j['short_link_error']})")
+    return out, {"resolved": len(resolved), "retry": len(retry), "gave_up": len(lost)}
+
+
+def short_link_section(links):
+    lines = [f"- [ ] {u}  ({e.get('reason')}; {e['fails']} tries, last {e.get('last_try')})"
+             for u, e in sorted(links.items()) if not e.get("url") and e.get("fails", 0) >= short_links.MAX_FAILS]
+    needs_you.write_section(
+        "short-links", f"Short links that wouldn't resolve ({short_links.MAX_FAILS} tries)",
+        "discover couldn't find where these tracker links point, so it never screened them. "
+        "Open them yourself.\n\n" + "\n".join(lines) if lines else "")
+
+
+def seen_keys(jobs):
+    """The jobs plus, for resolved short links, a copy under the short URL:
+    fetch_jobs sees the short link again next run and must find it seen."""
+    return jobs + [{**j, "url": j["short_url"]} for j in jobs if j.get("short_url")]
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--max", type=int, default=MAX_SCREEN, help="postings to screen this run")
+    p.add_argument("--manual-max", type=int, default=MANUAL_MAX,
+                   help="manual-only postings to fit-score this run (never queued)")
     args = p.parse_args()
 
     answerer.assert_sandboxed()
@@ -53,9 +288,16 @@ def main():
     known = {norm_url(j["url"]) for j in queue if j.get("url")}
     applied = set(apps)
 
-    todo, screened, added = [], [], []
+    todo, screened, added, defense_skipped = [], [], [], []
     for j in fresh:
-        if not (j.get("url") or "").startswith("http"):
+        why_defense = NEEDS_SPONSOR and defense.reason(j.get("company", ""), j.get("title", ""))
+        if manual_only.is_manual_only(j.get("company", "")):
+            print(f"skip  {j['company']} — {j['title']}: manual-only company (apply by hand)")
+        elif why_defense:
+            screened.append(j)
+            defense_skipped.append((j, why_defense))
+            print(f"skip  {j['company']} — {j['title']}: {why_defense} (-> defense.md)")
+        elif not (j.get("url") or "").startswith("http"):
             screened.append(j)  # nothing to apply to
         elif norm_url(j["url"]) in known or match_key(j["company"], j["title"]) in applied:
             screened.append(j)
@@ -64,28 +306,34 @@ def main():
             print(f"skip  {j['company']} — {j['title']}: tracker marks no sponsorship")
         else:
             todo.append(j)
-    # new-grad trackers first: company boards are mostly senior roles
-    todo.sort(key=lambda j: j.get("source") not in ("tracker", "html_table"))
+    links = short_links.load()
+    todo, link_counts = resolve_short_links(todo, known, screened, links)
+    print(f"short links: {link_counts['resolved']} resolved, {link_counts['retry']} retry next run, "
+          f"{link_counts['gave_up']} given up; defense/clearance skipped: {len(defense_skipped)}")
+    if NEEDS_SPONSOR:
+        checked = list(todo)
+        todo, sponsor_skipped, results = sponsor_check(todo)
+        for j, why in sponsor_skipped:
+            screened.append(j)
+            print(f"skip  {j['company']} — {j['title']}: {why}")
+        sponsor_report(checked, results, args.dry_run)
+    todo = screen_order(todo)
     print(f"{len(fresh)} new listing(s); screening {min(len(todo), args.max)} of {len(todo)}")
 
+    failures = LoadFailures()
+    gave_up = 0
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True, env=config.child_env())
         page = browser.new_page()
         for j in todo[: args.max]:
-            try:
-                page.goto(j["url"], wait_until="domcontentloaded", timeout=45000)
-                page.wait_for_timeout(2500)
-                txt = form.page_text(page, 30000)
-                e = answerer.eligibility(txt, j["company"], j["title"])
-                if e.get("page_error") and not form.looks_like_outage(txt):
-                    e["page_error"] = False
-            except Exception as ex:  # noqa: BLE001 — leave it unseen, retry tomorrow
-                print(f"error {j['company']} — {j['title']}: {type(ex).__name__}")
+            got = screen(page, j, failures)
+            if got is None:
                 continue
-            why = gate(e)
-            if why == "PAGE_ERROR":  # outage: leave unseen, retry tomorrow
-                print(f"retry {j['company']} — {j['title']}: page error")
+            if got == "GAVE_UP":  # listed in needs_you.md, never retried
+                screened.append(j)
+                gave_up += 1
                 continue
+            e, why = got
             screened.append(j)
             if why == "CLOSED":
                 why = "posting closed"
@@ -99,18 +347,33 @@ def main():
                 "location": e["location"] or j.get("location", ""),
                 "comp": f"up to ${e['pay_max_annual_usd']:,.0f}" if e["pay_max_annual_usd"] else "",
                 "score": e["fit_score"], "h1b_sponsorship": j.get("h1b_sponsorship", "unknown"),
+                "sponsor_tier": j.get("sponsor_tier"), "sponsor_evidence": j.get("sponsor_evidence"),
+                "sponsor_match": j.get("sponsor_match"),
                 "red_flags": sorted(set((j.get("red_flags") or []) + e["red_flags"])),
                 "source": j.get("source", ""), "url": j["url"],
+                **({"short_url": j["short_url"]} if j.get("short_url") else {}),
                 "first_seen": dt.date.today().isoformat(),
                 "posting_details": {"checked": dt.date.today().isoformat(), "evidence": e["evidence"]},
             }
             added.append(entry)
             print(f"ADD   {e['fit_score']:>3} {j['company']} — {j['title']} ({entry['location']}, {entry['comp'] or 'pay n/a'})")
+        manual = manual_only.load()
+        n_manual = screen_manual_only(page, manual, args.manual_max, failures)
         browser.close()
 
     if args.dry_run:
-        print(f"[dry-run] would add {len(added)}, mark {len(screened)} seen")
+        print(f"[dry-run] would add {len(added)}, mark {len(screened)} seen, "
+              f"list {len(defense_skipped)} in {defense.REPORT.name}, "
+              f"save {n_manual} manual-only score(s) to {manual_only.REPORT}, "
+              f"give up on {gave_up} page(s) that failed to load {MAX_LOAD_FAILS} times")
         return
+    failures.save()
+    short_links.save(links)
+    short_link_section(links)
+    if defense_skipped:
+        defense.save(defense.add(defense_skipped, defense.load()))
+    if n_manual:
+        manual_only.save(manual)
     queue = sorted(queue + added, key=lambda x: -x.get("score", 0))
     auto_apply.save(auto_apply.TO_APPLY, queue)
     if AUTO_APPROVE:
@@ -119,7 +382,7 @@ def main():
                                              "url": a["url"], "company": a["company"],
                                              "title": a["title"], "by": "discover (auto)"}
         auto_apply.save(auto_apply.APPROVALS, approvals)
-    seen_store.mark(screened)
+    seen_store.mark(seen_keys(screened))
     print(f"added {len(added)} job(s){' (approved)' if AUTO_APPROVE else ''}; marked {len(screened)} seen")
 
 

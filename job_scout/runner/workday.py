@@ -192,6 +192,43 @@ def _set_text(panel, suffix, value):
     return False
 
 
+_REQUIRED_JS = """e => {
+    const ar = e.getAttribute('aria-required');
+    if (ar === 'true' || e.required) return true;
+    if (ar === 'false') return false;
+    const box = e.closest("[data-automation-id^='formField']");
+    const lab = (box && box.querySelector('label')) ||
+                (e.id && document.querySelector('label[for="' + CSS.escape(e.id) + '"]'));
+    if (!lab) return null;
+    return /\\*/.test(lab.textContent) || !!lab.querySelector('abbr[title="required" i]');
+}"""
+
+
+def field_required(el):
+    """True / False for a Workday input, or None when the page doesn't say."""
+    return el.evaluate(_REQUIRED_JS)
+
+
+def _fill_gpa(panel, e):
+    """GPA goes only into a REQUIRED field, only on a 4-point scale (Workday's
+    GPA box has no scale; never converted). Optional or unclear -> left blank.
+    Returns a problem string, or None."""
+    el = _by_suffix(panel, "gradeAverage")
+    if not el.count():
+        return None
+    req = field_required(el)
+    if not req:
+        el.fill("")
+        return "GPA field: required status unclear" if req is None else None
+    if not e.get("gpa"):
+        return "GPA field: required, but profile.json has no gpa for this degree"
+    scale = str(e.get("gpa_scale") or "4.0")
+    if float(scale) != 4.0:
+        return f"GPA field: required, but this degree's GPA is on a {scale}-point scale (never converted)"
+    el.fill(str(e["gpa"]))
+    return None
+
+
 SEEN = []  # option lists seen on misses, dumped with the history problems
 
 
@@ -343,7 +380,9 @@ def _fill_school(page, panel, e):
         _close_popups(page)
         if not box.locator("[data-automation-id='selectedItem']").count():
             bad.append(f"fieldOfStudy (no option named {e['field']!r}; add fieldOptions in profile.json)")
-    _set_text(panel, "gradeAverage", e.get("gpa"))
+    gpa_problem = _fill_gpa(panel, e)
+    if gpa_problem:
+        bad.append(gpa_problem)
     for suffix, key in (("firstYearAttended", "start"), ("lastYearAttended", "end")):
         el = _by_suffix(panel, f"{suffix}-dateSectionYear-input")
         if el.count() and e.get(key):
@@ -652,6 +691,9 @@ def apply(page, job, dry, record, shot, inflight, dump=lambda tag, data: None):
         if not uploaded:
             attached = page.locator(A("file-upload-successful")).count()
             if attached == 0 and page.locator(A("file-upload-input-ref")).count():
+                # TODO(Prompt 6): when this uploads a per-job tailored résumé, first call
+                # banned_claims.resume_or_base(tailored_text, tailored_pdf, base_pdf) and upload
+                # what it returns (the base résumé if any tailored line repeats a banned claim).
                 page.locator(A("file-upload-input-ref")).first.set_input_files(str(config.RESUME))
                 page.wait_for_timeout(8000)  # Workday parses the résumé into later steps
                 uploaded = True

@@ -21,6 +21,9 @@ and anything it can't answer truthfully goes back to you.
   `rubric.md`. It checks for a target role, an acceptable location, the
   experience cap, explicit "no visa sponsorship" (only when you need
   sponsorship) and pay above your floor, then scores fit from 0 to 100.
+- **H-1B sponsor history.** If you need sponsorship, each company is checked
+  against public DOL and USCIS H-1B records before any model call (see
+  [H-1B sponsor history](#h-1b-sponsor-history)).
 - **Applying.** Supports Greenhouse, Ashby and Lever forms, and Workday
   (sign-in or account creation, My Experience panels, multi-step flow).
   - Standard fields (contact details, work authorization, EEO, consents,
@@ -82,6 +85,21 @@ bash deploy/setup.sh            # venv, Playwright Chromium, .env, profile/ from
    | `rubric.md` | Your target roles, experience gate and how to score fit. |
    | `search.json` | Which company boards, trackers and Jobright pages to pull, plus the title and location filters. |
    | `resume.pdf` | Your résumé (or set `resume_pdf` in `profile.json`). |
+   | `banned_claims.txt` | Phrases and numbers you must never claim, one per line (`phrase @ scope` limits one to paragraphs that mention `scope`). Any model-written answer or cover letter containing one is rejected in code: a required field becomes "needs you", an optional one is left blank, and each rejection is logged to `data/banned_claims_log.jsonl`. Never sent to the model. |
+
+   Your GPA (`gpa` and `gpa_scale` in each `educationEntries` item) is typed
+   only into required GPA fields, and only on a matching scale. It is never
+   converted between scales or sent to the model.
+
+   Any `profile.json` value of the form `TODO_<NAME>` (capitals) marks a fact
+   you still have to fill in: the runner lists those fields and refuses to run
+   without `--dry-run` until none are left.
+
+   If you keep your résumés in a folder of their own, copy them in with
+   `.venv/bin/python scripts/check_resume_src.py --init <folder>`. That copies
+   the files to `profile/resume_src/` and records their hashes. The runner and
+   `deploy/run_once.sh` then check, at every start, that the originals are unchanged,
+   and stop if they aren't. Run `--init` again after you update them on purpose.
 
 2. **Set up a model.** Either put `ANTHROPIC_API_KEY=...` in `.env`, or
    install [Claude Code](https://claude.com/claude-code) and log in once
@@ -141,6 +159,112 @@ python3 job_scout/auto_apply.py record URL --status submitted --note "applied by
 
 Jobs on sites without a form adapter are listed in `data/needs_you.md`.
 
+## H-1B sponsor history
+
+When `profile.json` says you need sponsorship, discover looks up every
+company in `data/sponsors.json` before screening. It skips or flags
+companies by `SPONSOR_POLICY` and screens the strongest sponsors first.
+
+**Build the data (rebuild every quarter when DOL publishes new data):**
+
+1. DOL LCA disclosure data: [DOL OFLC Performance Data](https://www.dol.gov/agencies/eta/foreign-labor/performance),
+   "LCA Programs (H-1B, H-1B1, E-3)". Each file covers one quarter, so put
+   every quarter you want (e.g. the last 4–8) in `data/sponsor_raw/dol/` as `.xlsx`.
+2. USCIS [H-1B Employer Data Hub](https://www.uscis.gov/tools/reports-and-studies/h-1b-employer-data-hub):
+   the yearly CSV files go in `data/sponsor_raw/uscis/`.
+3. `bash scripts/build_sponsors.sh`. Stdlib only; about 20 s per DOL file.
+   It prints each file's columns, the top 30 employers by tech LCAs, and the
+   rows it couldn't parse.
+
+**Tiers** (thresholds in `.env`):
+- `strong`: at least `SPONSOR_STRONG_USCIS` USCIS initial approvals in the
+  latest 2 fiscal years **and** at least `SPONSOR_STRONG_LCA` certified tech
+  LCAs (SOC 15-*). Both signals are needed.
+- `some`: at least one initial approval or one tech LCA.
+- `not_found`: no confident match. That means **no evidence**, not proof the
+  company doesn't sponsor. New startups land here; add them to `allow`.
+
+An LCA is cheap paperwork, so USCIS initial approvals (new hires, including
+change of status) count for more. Past sponsorship doesn't promise a company
+sponsors new grads today.
+
+**Name matching**, in order:
+1. Alias or exact `company_key()`.
+2. Same name without spaces.
+3. Another name under the same FEIN.
+4. Brand: "Globex" matches "Globex Technologies, Inc." only if exactly one
+   such employer exists.
+5. Fuzzy: ratio ≥ 0.92 with the same first word, never on one short word.
+
+Add aliases (`"variant": "canonical"`) in `profile/company_aliases.json`;
+the manual-only check uses them too. Force a tier in
+`profile/sponsor_overrides.json`: `{"allow": [...], "deny": [...], "everify": {...}}`.
+
+The tier (how much they sponsor) and the match (how sure we are who this
+is) are separate: review lines read `match:exact 1.00 | H1B:strong (...)`.
+A one-word common-English name matched exactly shows `exact_common 0.90`
+until you confirm it ("Lantern Co." and "Lantern Corporation" both reduce
+to `lantern`). A name on file with no filings at all shows `empty 0.00`.
+Evidence ends with `wage I=.. II=..` (DOL prevailing-wage levels) and
+`titles entry=.. senior=.. unmarked=..` from the tech LCA titles. A title
+counts as entry only if it says I, 1, Associate, New Grad, Junior or
+similar; "II" and titles with no level are unmarked.
+
+`h1b_declining` (info only) means the latest full DOL fiscal year has under
+half the tech LCAs of the year before, which had at least 10. The evidence
+then reads e.g. `tech LCA FY25=120 FY26=40 ↓`. Evidence also shows
+entry-level (wage level I/II) tech LCAs. `discover --dry-run` lists
+matches below confidence 1.0, one-word common-English company names whose
+match isn't exact, and declining companies.
+
+Two warnings in `review` and `sponsor NAME`:
+- `⚠ match unconfirmed`: the posting company is one common English word
+  ("Lantern") with no alias. Shown at any confidence, because an exact
+  match can still be an unrelated filer with the same name.
+- `⚠ merged N employers`: the match adds up filings from 2+ FEINs whose
+  names differ beyond legal suffixes and d.b.a. text.
+- `⚠ FEIN names differ`: under the employer's FEIN there is also a legal
+  name that shares no main word with it (a rename, or a filing error). A
+  name that is another FEIN's main name is treated as a filing under the
+  wrong FEIN, and those filings move to that employer at build time.
+  Names with no letters (an industry code typed into the trade-name
+  field) are dropped.
+
+`cap_exempt_maybe` (info only): a university, nonprofit research
+organization or lab, going by the name or USCIS industry sector 61, or
+listed in `sponsor_overrides.json` `"cap_exempt_maybe"`. Such employers may
+not need the H-1B lottery. Only the employer can confirm.
+
+Aliases suppress both. `sponsor-confirm NAME` lists the matched legal
+names, shows the report, asks "Is this the right company? [y/N]", and on
+`y` pins the name to the matched employer in `profile/company_aliases.json`.
+For a merged match it asks `[a]ll / [m]ain only / [n]o`: `a` aliases every
+matched employer to one group (all their names and FEINs count), `m` keeps
+only the main one. `sponsor-confirm --all-unconfirmed` goes through every
+flagged company in your queue and latest fetch, most jobs first ("3 of 29");
+`q` stops and keeps the answers so far.
+
+```bash
+python3 job_scout/auto_apply.py sponsor Globex        # legal names, FEINs, top titles/cities, your jobs' boards
+python3 job_scout/auto_apply.py sponsor-confirm Globex # check the match, then save it as an alias
+python3 job_scout/auto_apply.py sponsor-confirm --all-unconfirmed   # every flagged company, one by one
+python3 job_scout/auto_apply.py sponsor Globex --json # the full lookup result
+python3 job_scout/auto_apply.py everify Globex yes    # after checking e-verify.gov/e-verify-employer-search
+```
+
+**Before screening**, discover also resolves tracker short links
+(`search.json` `"short_link_hosts"`) to the real job URL with one HTTP
+request each (no browser). A link that won't resolve is retried on the next
+run; after 3 runs it goes to `data/needs_you.md`. If you need sponsorship,
+it skips defense / clearance jobs: companies in `"defense_companies"`, or
+titles that mention a clearance, government or defense work. Those are
+listed in `data/defense.md`.
+
+`review` shows `H1B:<tier> (evidence)` on each line, plus `E-Verify:?` until
+you record `yes` (STEM OPT extensions need an E-Verify employer).
+`no_h1b_history` and `no_opt` (the posting rejects OPT/CPT/F-1) are gating
+flags: `approve --top` skips them, but you can still approve by number.
+
 ## Optional integrations
 
 - **Workday:** set `ATS_EMAIL` / `ATS_PASSWORD` in `.env`. The runner signs
@@ -194,14 +318,20 @@ Jobs on sites without a form adapter are listed in `data/needs_you.md`.
 | Variable | Default | Meaning |
 |---|---|---|
 | `ANTHROPIC_API_KEY` | — | Use the Anthropic API (otherwise the `claude` CLI) |
-| `RUNNER_CLAUDE_MODEL` | `claude-opus-5-5` | Model for screening and answers |
+| `RUNNER_CLAUDE_MODEL` | `claude-opus-5-5` | Model for answers, essays and cover letters |
+| `RUNNER_SCREEN_MODEL` | `claude-sonnet-5-5` | Model for eligibility screening (one call per posting) |
 | `RUNNER_EFFORT` | `medium` | API effort level |
 | `JOB_DAILY_CAP` | `10` | Max submissions per day |
 | `RUNNER_MIN_PAY` | `120000` | Skip postings whose stated pay tops out at or below this |
 | `RUNNER_ALLOW_UNKNOWN_PAY` | `1` | Apply when no pay is stated |
 | `RUNNER_MIN_SCORE` | `40` | Minimum fit score to queue |
 | `RUNNER_DISCOVER_MAX` | `60` | Postings screened per pass |
+| `MANUAL_ONLY_SCREEN_MAX` | `15` | Manual-only postings fit-scored per pass (listed in `data/manual_only.md`, never applied to) |
+| `MAX_POSTING_AGE_DAYS` | `30` | Drop tracker/Jobright postings older than this (undated ones are kept) |
+| `MAX_POSTING_AGE_DAYS_BOARDS` | `60` | Same for your own Greenhouse/Ashby/Lever boards |
 | `RUNNER_AUTO_APPROVE_DISCOVERED` | `0` | `1` = approve what passes screening automatically |
+| `SPONSOR_POLICY` | `balanced` | `strict`: skip no-record and `deny` companies; `balanced`: skip `deny`, flag no-record ones `no_h1b_history`; `off`: info only |
+| `SPONSOR_STRONG_USCIS` / `SPONSOR_STRONG_LCA` | `5` / `10` | `strong` needs both: this many USCIS initial approvals (latest 2 FYs) and tech LCAs |
 | `RUNNER_HEADLESS` | `1` | `0` shows the browser |
 | `GMAIL_ADDRESS` / `GMAIL_APP_PASSWORD` | — | Gmail via App Password (see above) |
 | `JOB_PROFILE_DIR` / `JOB_DATA_DIR` | `profile/` / `data/` | Move your profile or state elsewhere |
@@ -210,6 +340,11 @@ Jobs on sites without a form adapter are listed in `data/needs_you.md`.
 
 ```
 job_scout/fetch_jobs.py      listing sources + filters
+job_scout/manual_only.py     companies you apply to by hand -> data/manual_only.md
+job_scout/company_key.py     one key per company name (+ profile/company_aliases.json)
+job_scout/sponsors/          H-1B records -> data/sponsors.json (build_db.py), lookup.py
+job_scout/short_links.py     tracker short links -> real job URLs (data/short_links.json)
+job_scout/defense.py         defense / clearance jobs skipped -> data/defense.md
 job_scout/auto_apply.py      approval queue / apply log CLI
 job_scout/runner/discover.py screen new postings -> queue
 job_scout/runner/run.py      apply to approved jobs (Greenhouse/Ashby/Lever)
