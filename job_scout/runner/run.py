@@ -278,6 +278,24 @@ def apply_one(page, job, run_dir, dry):
     return after_submit(job["url"], "unverified", f"no confirmation seen; screenshot {after}", dry)
 
 
+CHECK_RESUME_SRC = config.ROOT / "scripts" / "check_resume_src.py"
+
+
+def startup_checks(dry):
+    """Stop before any browser opens if your résumé folder changed since its
+    manifest (even for --dry-run), or, for a live run, if profile.json still
+    has placeholders."""
+    rc = subprocess.run([sys.executable, str(CHECK_RESUME_SRC)], env=config.child_env()).returncode
+    if rc != 0:
+        sys.exit("WARNING: résumé source check failed (see above); stopping")
+    todo = config.paths.placeholder_fields()
+    if todo:
+        msg = "profile.json still has placeholder values:\n  " + "\n  ".join(todo)
+        if not dry:
+            sys.exit(msg + "\nFill them in (or use --dry-run).")
+        print(f"[dry-run] {msg}")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--dry-run", action="store_true", help="fill forms but never click submit or record")
@@ -289,6 +307,7 @@ def main():
     if config.paths.using_example() and not args.dry_run:
         sys.exit("profile/ not found: copy profile.example/ to profile/ and fill in your details "
                  "(the example profile can only be used with --dry-run)")
+    startup_checks(args.dry_run)
     if not config.RESUME.exists():
         sys.exit(f"résumé not found: {config.RESUME} (set resume_pdf in profile.json)")
     answerer.assert_sandboxed()

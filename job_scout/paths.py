@@ -10,6 +10,7 @@ fetcher, but the runner refuses to submit with the example profile.
 """
 import json
 import os
+import re
 from pathlib import Path
 
 # Everything the pipeline writes (queue, screenshots of filled forms, cover
@@ -45,3 +46,25 @@ def resume_pdf():
 def full_name():
     i = profile()["identity"]
     return f"{i['first']} {i['last']}"
+
+
+# A value you still have to fill in: "TODO_" plus capitals/digits, e.g. TODO_OWNER.
+PLACEHOLDER_RX = re.compile(r"^TODO_[A-Z0-9_]+$")
+
+
+def placeholder_fields(obj=None, prefix=""):
+    """Paths of every profile.json value that is still a placeholder, e.g.
+    ["identity.zip", "educationEntries[0].start"]. The runner refuses
+    live runs while this is non-empty."""
+    if obj is None:
+        obj = profile()
+    found = []
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            found += placeholder_fields(v, f"{prefix}.{k}" if prefix else k)
+    elif isinstance(obj, list):
+        for i, v in enumerate(obj):
+            found += placeholder_fields(v, f"{prefix}[{i}]")
+    elif isinstance(obj, str) and PLACEHOLDER_RX.match(obj.strip()):
+        found.append(prefix)
+    return found

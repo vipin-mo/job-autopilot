@@ -83,6 +83,16 @@ bash deploy/setup.sh            # venv, Playwright Chromium, .env, profile/ from
    | `search.json` | Which company boards, trackers and Jobright pages to pull, plus the title and location filters. |
    | `resume.pdf` | Your résumé (or set `resume_pdf` in `profile.json`). |
 
+   Any `profile.json` value of the form `TODO_<NAME>` (capitals) marks a fact
+   you still have to fill in: the runner lists those fields and refuses to run
+   without `--dry-run` until none are left.
+
+   If you keep your résumés in a folder of their own, copy them in with
+   `.venv/bin/python scripts/check_resume_src.py --init <folder>`. That copies
+   the files to `profile/resume_src/` and records their hashes. The runner and
+   `deploy/run_once.sh` then check, at every start, that the originals are unchanged,
+   and stop if they aren't. Run `--init` again after you update them on purpose.
+
 2. **Set up a model.** Either put `ANTHROPIC_API_KEY=...` in `.env`, or
    install [Claude Code](https://claude.com/claude-code) and log in once
    (`claude`).
