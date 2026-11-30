@@ -15,10 +15,14 @@ approval.
   next [--cap N]                   JSON work list for the browser agent
   record URL --status S --note T   S: submitted | unverified | blocked | failed
   unblock URL                      make a blocked/unverified/failed job eligible again (resets retries)
+  sponsor COMPANY [--json]         H-1B sponsor lookup: tier, evidence, legal names, top titles and
+                                   cities in the filings, your jobs' boards, near misses
+  everify COMPANY yes|no|unknown   record what you found at e-verify.gov (shown in review)
 
 "Numbers" are positions in the current `review` output.  Stdlib only.
 """
 import argparse
+import collections
 import datetime as dt
 import json
 import re
@@ -31,7 +35,9 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "job_scout"))
 import ats_hosts  # noqa: E402
 from apply_tracking import norm_url, record_applied  # noqa: E402
+from company_key import company_key  # noqa: E402
 from paths import DATA_DIR, resume_pdf  # noqa: E402
+from sponsors import lookup as sponsors  # noqa: E402
 
 TO_APPLY = DATA_DIR / "to_apply.json"
 APPROVALS = DATA_DIR / "approvals.json"
@@ -43,7 +49,8 @@ DAILY_CAP = int(os.environ.get("JOB_DAILY_CAP", "10"))  # set JOB_DAILY_CAP high
 MAX_FAILED_ATTEMPTS = 2
 # Red flags that keep a job out of `approve --top N`; it can still be
 # approved explicitly by number or URL.
-GATING_FLAGS = {"requires_phd", "no_sponsorship", "requires_clearance", "us_citizen_only"}
+GATING_FLAGS = {"requires_phd", "no_sponsorship", "requires_clearance", "us_citizen_only",
+                "no_h1b_history", "no_opt"}
 # Statuses that stop the agent from touching a job again on its own.
 # "unverified" = submit was clicked but no confirmation seen: retrying could
 # file a duplicate application, so a human checks first.
@@ -102,11 +109,28 @@ def undecided(queue, approvals, log):
             and last_status(log, norm_url(j["url"])) not in STOP_STATUSES]
 
 
-def describe(j):
+def sponsor_label(j):
+    """"H1B:strong (USCIS init FY26=40 FY25=14, tech LCA FY25=120 FY26=40 ↓,
+    entry I/II=30) E-Verify:?", plus "⚠ match unconfirmed" for a one-word
+    common-English company name matched inexactly with no alias. Looked up
+    live so new overrides and aliases show at once; the tier saved by
+    discover if sponsors.json isn't built."""
+    r = sponsors.lookup(j["company"])
+    if r["match"] == "no_db" and j.get("sponsor_tier"):
+        h1b = f'H1B:{j["sponsor_tier"]} ({j.get("sponsor_evidence") or "saved"})'
+    else:
+        h1b = sponsors.short(r)
+    if sponsors.unconfirmed(r):
+        h1b += f" {sponsors.UNCONFIRMED} ({r['matched_name']})"
+    return h1b + ("" if r["everify"] == "yes" else f' E-Verify:{"no" if r["everify"] == "no" else "?"}')
+
+
+def describe(j, sponsor=False):
     flags = ",".join(j.get("red_flags") or []) or "-"
     comp = (j.get("posting_details") or {}).get("comp") or j.get("comp") or ""
     return (f'{j["score"]:>3}  {j["company"]} — {j["title"]}  '
-            f'[{ats(j["url"])} {ats_hosts.hostname(j["url"])}] flags:{flags}{"  " + comp if comp else ""}')
+            f'[{ats(j["url"])} {ats_hosts.hostname(j["url"])}] flags:{flags}{"  " + comp if comp else ""}'
+            + (f"  {sponsor_label(j)}" if sponsor else ""))
 
 
 def parse_numbers(tokens, n):
@@ -124,7 +148,7 @@ def parse_numbers(tokens, n):
 def cmd_review(args):
     queue, approvals, log = load(TO_APPLY, []), load(APPROVALS, {}), load(APPLY_LOG, [])
     todo = undecided(queue, approvals, log)
-    lines = [f"{i:>3}. {describe(j)}\n     {j['url']}" for i, j in enumerate(todo, 1)]
+    lines = [f"{i:>3}. {describe(j, sponsor=True)}\n     {j['url']}" for i, j in enumerate(todo, 1)]
     print("\n".join(lines) or "Nothing awaiting a decision.")
     if args.write:
         APPROVAL_LIST.write_text(
@@ -248,6 +272,81 @@ def cmd_unblock(args):
     print(f"unblocked: {a['company']} — {a['title']}")
 
 
+def board_of(url):
+    """Where a job link points: "greenhouse:globex", "workday:globex", or the host."""
+    name = ats_hosts.ats_for(url)
+    if name == "workday":
+        return f"workday:{ats_hosts.workday_tenant(url)}"
+    if name in ("greenhouse", "ashby", "lever"):
+        u = urlparse(url)
+        m = re.search(r"(?:^|&)for=([\w-]+)", u.query)  # greenhouse embed links
+        parts = [x for x in u.path.split("/") if x]
+        slug = m.group(1) if m else (parts[0] if parts and parts[0] != "embed" else "")
+        return f"{name}:{slug.lower()}" if slug else name
+    return ats_hosts.hostname(url) or "no link"
+
+
+def jobs_for(key, jobs):
+    """Jobs whose company has this company_key (aliases applied)."""
+    return [j for j in jobs if company_key(j.get("company", "")) == key]
+
+
+def _counted(pairs):
+    return ", ".join(f"{a} ({n})" for a, n in pairs) or "-"
+
+
+def cmd_sponsor(args):
+    name = " ".join(args.company)
+    r = sponsors.lookup(name)
+    db = sponsors.load_db()
+    queue = load(TO_APPLY, [])
+    latest = load(DATA_DIR / "raw" / "latest.json", {}).get("jobs", [])
+    r["your_jobs"] = {src: dict(collections.Counter(board_of(j.get("url", "")) for j in jobs_for(r["key"], jobs)))
+                      for src, jobs in (("queue", queue), ("latest_fetch", latest))}
+    if db is not None:
+        r["names"] = {k: db.records[k].get("names", []) for k in r["records"]}
+        r["near_misses"] = [{"key": k, "ratio": round(x, 3), "names": db.records[db.by_key[k][0]].get("names", [])[:3]}
+                            for k, x in sponsors.fuzzy_candidates(db, r["key"], 5, floor=0.75)]
+    r["common_word"] = sponsors.common_word(name)
+    r["policy"] = sponsors.policy()
+    r["policy_action"] = sponsors.gate(r) or "keep"
+    if args.json:
+        print(json.dumps(r, indent=1, ensure_ascii=False))
+        return
+    if db is None:
+        print("data/sponsors.json not built yet: run bash scripts/build_sponsors.sh")
+    t = r["totals"] or {}
+    how = f"{r['match']}, confidence {r['confidence']:.2f}" if r["match"] else "no match"
+    print(f"{name}  (key {r['key']!r})")
+    print(f"  tier       {r['tier']}  ({how})  policy {r['policy']} -> {r['policy_action']}")
+    print(f"  evidence   {r['evidence']}")
+    if r["flags"]:
+        print(f"  flags      {', '.join(r['flags'])}")
+    if r["common_word"] and r["confidence"] < 1.0 and r["match"]:
+        print("  WARNING    one common English word and not an exact match: check the names below")
+    if db is not None and r["records"]:
+        legal = [n for k in r["records"] for n in db.records[k].get("names", [])]
+        print(f"  legal names ({len(r['records'])} record(s), {t.get('fein_count', 0)} FEIN(s)): {'; '.join(legal[:8])}"
+              + (f"; +{len(legal) - 8} more" if len(legal) > 8 else ""))
+        print(f"  top titles {_counted(t.get('top_titles', []))}")
+        print(f"  top cities {_counted(t.get('top_cities', []))}")
+        u = t.get("uscis_initial_by_fy", {})
+        print("  USCIS init " + (" ".join(f"FY{fy[-2:]}={u[fy]['approved']}/{u[fy]['denied']} denied"
+                                         for fy in sorted(u)) or "-"))
+    print(f"  E-Verify   {r['everify']}")
+    for src, label in (("queue", "your queue"), ("latest_fetch", "latest fetch")):
+        boards = r["your_jobs"][src]
+        print(f"  {label:<10} {sum(boards.values())} job(s): {_counted(sorted(boards.items(), key=lambda x: -x[1]))}")
+    if r.get("near_misses"):
+        print("  near misses " + "; ".join(f"{m['names'][0] if m['names'] else m['key']} ({m['ratio']})"
+                                         for m in r["near_misses"]))
+
+
+def cmd_everify(args):
+    sponsors.set_everify(args.company, args.value)
+    print(f"E-Verify for {args.company}: {args.value} (saved in {sponsors.overrides_path()})")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -269,6 +368,14 @@ def main():
     rc.add_argument("--note", required=True)
     rc.set_defaults(fn=cmd_record)
     u = sub.add_parser("unblock"); u.add_argument("url"); u.set_defaults(fn=cmd_unblock)
+    sp = sub.add_parser("sponsor")
+    sp.add_argument("company", nargs="+")
+    sp.add_argument("--json", action="store_true", help="the full lookup result")
+    sp.set_defaults(fn=cmd_sponsor)
+    ev = sub.add_parser("everify")
+    ev.add_argument("company")
+    ev.add_argument("value", choices=sponsors.EVERIFY_VALUES)
+    ev.set_defaults(fn=cmd_everify)
     args = p.parse_args()
     args.fn(args)
 

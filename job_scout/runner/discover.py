@@ -13,8 +13,12 @@
 3. Passing jobs (score >= RUNNER_MIN_SCORE) go into data/to_apply.json and, with
    RUNNER_AUTO_APPROVE_DISCOVERED=1, straight into approvals.json so the
    runner applies to them. Everything screened is marked in seen.json.
-   Screening order: newest posting first, your hand-picked boards before
-   trackers on ties. A posting whose page fails to load 3 times (across
+   Before screening (no model call), each company is checked against public
+   H-1B records (sponsors/lookup.py, data/sponsors.json) when you need
+   sponsorship: SPONSOR_POLICY skips "deny" overrides (and, if strict,
+   companies with no record) and flags no-record ones no_h1b_history.
+   Screening order: sponsor tier (strong, some, not_found), then newest
+   posting, then your hand-picked boards before trackers. A posting whose page fails to load 3 times (across
    runs) is listed in data/needs_you.md and marked seen.
 4. Jobs at manual_only_companies never enter the queue: fetch_jobs.py lists
    them in data/manual_only.md, and up to MANUAL_ONLY_SCREEN_MAX unscreened
@@ -37,6 +41,7 @@ import auto_apply  # noqa: E402
 import manual_only  # noqa: E402
 import needs_you  # noqa: E402
 import seen_store  # noqa: E402
+from sponsors import lookup as sponsors  # noqa: E402
 from apply_tracking import norm_url  # noqa: E402
 from match_key import key as match_key  # noqa: E402
 
@@ -91,14 +96,71 @@ BOARD_SOURCES = ("greenhouse", "ashby", "lever")
 
 
 def screen_order(jobs):
-    """Newest posting first; ties go to your hand-picked boards (search.json
-    greenhouse/ashby/lever lists) before trackers and Jobright; undated last.
-    TODO(Prompt 4): put sponsor tier first, ahead of posting date."""
+    """Sponsor tier first (strong, some, not_found; no lookup sorts with
+    not_found), then newest posting, undated last; ties go to your hand-picked
+    boards (search.json greenhouse/ashby/lever lists) before trackers and Jobright."""
     def key(j):
+        tier = j.get("sponsor_tier", "not_found")
         posted = j.get("posted") or ""
         board = (j.get("source") or "").split("/")[0] in BOARD_SOURCES
-        return (not posted, -dt.date.fromisoformat(posted).toordinal() if posted else 0, not board)
+        return (sponsors.TIERS.index(tier) if tier in sponsors.TIERS else len(sponsors.TIERS),
+                not posted, -dt.date.fromisoformat(posted).toordinal() if posted else 0, not board)
     return sorted(jobs, key=key)
+
+
+def sponsor_check(jobs, policy=None, lookup=None):
+    """Look up each job's company in the H-1B records, in place: sets
+    sponsor_tier / sponsor_evidence / sponsor_match and adds the
+    no_h1b_history flag where SPONSOR_POLICY says so. Returns
+    (kept jobs, [(job, reason)] skipped, [lookup results])."""
+    policy = policy or sponsors.policy()
+    lookup = lookup or sponsors.lookup
+    kept, skipped, results, memo = [], [], [], {}
+    for j in jobs:
+        c = j.get("company", "")
+        if c not in memo:
+            memo[c] = lookup(c)
+            results.append(memo[c])
+        r = memo[c]
+        j["sponsor_tier"], j["sponsor_evidence"] = r["tier"], r["evidence"]
+        j["sponsor_match"] = {"name": r["matched_name"], "how": r["match"], "confidence": r["confidence"]}
+        action = sponsors.gate(r, policy)
+        if action == "skip":
+            skipped.append((j, f"H1B:{r['tier']} (SPONSOR_POLICY={policy})"))
+            continue
+        extra = list(r.get("flags") or []) + ([sponsors.FLAG] if action == "flag" else [])
+        if extra:
+            j["red_flags"] = sorted(set((j.get("red_flags") or []) + extra))
+        kept.append(j)
+    return kept, skipped, results
+
+
+def sponsor_report(jobs, results, dry_run, n=15):
+    tiers, per_job = {}, {}
+    for r in results:
+        tiers[r["tier"]] = tiers.get(r["tier"], 0) + 1
+    for j in jobs:
+        per_job[j["sponsor_tier"]] = per_job.get(j["sponsor_tier"], 0) + 1
+    if any(r["match"] == "no_db" for r in results):
+        print("WARNING: data/sponsors.json not built (bash scripts/build_sponsors.sh): "
+              "no sponsor tiers, nothing flagged")
+    print("sponsor tiers, jobs (companies): " + ", ".join(
+        f"{t} {per_job.get(t, 0)} ({tiers.get(t, 0)})" for t in (*sponsors.TIERS, "deny")))
+    if dry_run:
+        low = sorted((r for r in results if r["match"] and r["match"] != "no_db" and r["confidence"] < 1.0),
+                     key=lambda r: r["confidence"])[:n]
+        if low:
+            print("matches with confidence < 1.0 (check with auto_apply.py sponsor NAME), lowest first:")
+        for r in low:
+            print(f"  {r['confidence']:.3f} {r['match']:<10} {r['company']!r} -> {r['matched_name']!r}: {r['tier']}")
+        common = [r for r in results if sponsors.unconfirmed(r)]
+        if common:
+            print("one common English word, match not exact, no alias (check these first):")
+        for r in sorted(common, key=lambda r: r["company"].lower()):
+            print(f"  {r['confidence']:.3f} {r['match']:<10} {r['company']!r} -> {r['matched_name']!r}: {r['tier']}")
+        down = [r for r in results if sponsors.DECLINE_FLAG in (r.get("flags") or [])]
+        if down:
+            print(f"{sponsors.DECLINE_FLAG}: " + "; ".join(f"{r['company']} ({r['evidence']})" for r in down))
 
 
 def screen(page, j, failures):
@@ -187,6 +249,13 @@ def main():
             print(f"skip  {j['company']} — {j['title']}: tracker marks no sponsorship")
         else:
             todo.append(j)
+    if NEEDS_SPONSOR:
+        checked = list(todo)
+        todo, sponsor_skipped, results = sponsor_check(todo)
+        for j, why in sponsor_skipped:
+            screened.append(j)
+            print(f"skip  {j['company']} — {j['title']}: {why}")
+        sponsor_report(checked, results, args.dry_run)
     todo = screen_order(todo)
     print(f"{len(fresh)} new listing(s); screening {min(len(todo), args.max)} of {len(todo)}")
 
@@ -217,6 +286,8 @@ def main():
                 "location": e["location"] or j.get("location", ""),
                 "comp": f"up to ${e['pay_max_annual_usd']:,.0f}" if e["pay_max_annual_usd"] else "",
                 "score": e["fit_score"], "h1b_sponsorship": j.get("h1b_sponsorship", "unknown"),
+                "sponsor_tier": j.get("sponsor_tier"), "sponsor_evidence": j.get("sponsor_evidence"),
+                "sponsor_match": j.get("sponsor_match"),
                 "red_flags": sorted(set((j.get("red_flags") or []) + e["red_flags"])),
                 "source": j.get("source", ""), "url": j["url"],
                 "first_seen": dt.date.today().isoformat(),

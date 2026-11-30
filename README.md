@@ -21,6 +21,9 @@ and anything it can't answer truthfully goes back to you.
   `rubric.md`. It checks for a target role, an acceptable location, the
   experience cap, explicit "no visa sponsorship" (only when you need
   sponsorship) and pay above your floor, then scores fit from 0 to 100.
+- **H-1B sponsor history.** If you need sponsorship, each company is checked
+  against public DOL and USCIS H-1B records before any model call (see
+  [H-1B sponsor history](#h-1b-sponsor-history)).
 - **Applying.** Supports Greenhouse, Ashby and Lever forms, and Workday
   (sign-in or account creation, My Experience panels, multi-step flow).
   - Standard fields (contact details, work authorization, EEO, consents,
@@ -156,6 +159,65 @@ python3 job_scout/auto_apply.py record URL --status submitted --note "applied by
 
 Jobs on sites without a form adapter are listed in `data/needs_you.md`.
 
+## H-1B sponsor history
+
+When `profile.json` says you need sponsorship, discover looks up every
+company in `data/sponsors.json` before screening. It skips or flags
+companies by `SPONSOR_POLICY` and screens the strongest sponsors first.
+
+**Build the data (rebuild every quarter when DOL publishes new data):**
+
+1. DOL LCA disclosure data: [DOL OFLC Performance Data](https://www.dol.gov/agencies/eta/foreign-labor/performance),
+   "LCA Programs (H-1B, H-1B1, E-3)". Each file covers one quarter, so put
+   every quarter you want (e.g. the last 4–8) in `data/sponsor_raw/dol/` as `.xlsx`.
+2. USCIS [H-1B Employer Data Hub](https://www.uscis.gov/tools/reports-and-studies/h-1b-employer-data-hub):
+   the yearly CSV files go in `data/sponsor_raw/uscis/`.
+3. `bash scripts/build_sponsors.sh`. Stdlib only; about 20 s per DOL file.
+   It prints each file's columns, the top 30 employers by tech LCAs, and the
+   rows it couldn't parse.
+
+**Tiers** (thresholds in `.env`):
+- `strong`: at least `SPONSOR_STRONG_USCIS` USCIS initial approvals in the
+  latest 2 fiscal years, or at least `SPONSOR_STRONG_LCA` certified tech
+  LCAs (SOC 15-*).
+- `some`: at least one of either.
+- `not_found`: no confident match. That means **no evidence**, not proof the
+  company doesn't sponsor. New startups land here; add them to `allow`.
+
+An LCA is cheap paperwork, so USCIS initial approvals (new hires, including
+change of status) count for more. Past sponsorship doesn't promise a company
+sponsors new grads today.
+
+**Name matching**, in order:
+1. Alias or exact `company_key()`.
+2. Same name without spaces.
+3. Another name under the same FEIN.
+4. Brand: "Globex" matches "Globex Technologies, Inc." only if exactly one
+   such employer exists.
+5. Fuzzy: ratio ≥ 0.92 with the same first word, never on one short word.
+
+Add aliases (`"variant": "canonical"`) in `profile/company_aliases.json`;
+the manual-only check uses them too. Force a tier in
+`profile/sponsor_overrides.json`: `{"allow": [...], "deny": [...], "everify": {...}}`.
+
+`h1b_declining` (info only) means the latest full DOL fiscal year has under
+half the tech LCAs of the year before, which had at least 10. The evidence
+then reads e.g. `tech LCA FY25=120 FY26=40 ↓`. Evidence also shows
+entry-level (wage level I/II) tech LCAs. `discover --dry-run` lists
+matches below confidence 1.0, one-word common-English company names whose
+match isn't exact, and declining companies.
+
+```bash
+python3 job_scout/auto_apply.py sponsor Globex        # legal names, FEINs, top titles/cities, your jobs' boards
+python3 job_scout/auto_apply.py sponsor Globex --json # the full lookup result
+python3 job_scout/auto_apply.py everify Globex yes    # after checking e-verify.gov/e-verify-employer-search
+```
+
+`review` shows `H1B:<tier> (evidence)` on each line, plus `E-Verify:?` until
+you record `yes` (STEM OPT extensions need an E-Verify employer).
+`no_h1b_history` and `no_opt` (the posting rejects OPT/CPT/F-1) are gating
+flags: `approve --top` skips them, but you can still approve by number.
+
 ## Optional integrations
 
 - **Workday:** set `ATS_EMAIL` / `ATS_PASSWORD` in `.env`. The runner signs
@@ -221,6 +283,8 @@ Jobs on sites without a form adapter are listed in `data/needs_you.md`.
 | `MAX_POSTING_AGE_DAYS` | `30` | Drop tracker/Jobright postings older than this (undated ones are kept) |
 | `MAX_POSTING_AGE_DAYS_BOARDS` | `60` | Same for your own Greenhouse/Ashby/Lever boards |
 | `RUNNER_AUTO_APPROVE_DISCOVERED` | `0` | `1` = approve what passes screening automatically |
+| `SPONSOR_POLICY` | `balanced` | `strict`: skip no-record and `deny` companies; `balanced`: skip `deny`, flag no-record ones `no_h1b_history`; `off`: info only |
+| `SPONSOR_STRONG_USCIS` / `SPONSOR_STRONG_LCA` | `5` / `10` | Thresholds for the `strong` sponsor tier |
 | `RUNNER_HEADLESS` | `1` | `0` shows the browser |
 | `GMAIL_ADDRESS` / `GMAIL_APP_PASSWORD` | — | Gmail via App Password (see above) |
 | `JOB_PROFILE_DIR` / `JOB_DATA_DIR` | `profile/` / `data/` | Move your profile or state elsewhere |
@@ -230,6 +294,8 @@ Jobs on sites without a form adapter are listed in `data/needs_you.md`.
 ```
 job_scout/fetch_jobs.py      listing sources + filters
 job_scout/manual_only.py     companies you apply to by hand -> data/manual_only.md
+job_scout/company_key.py     one key per company name (+ profile/company_aliases.json)
+job_scout/sponsors/          H-1B records -> data/sponsors.json (build_db.py), lookup.py
 job_scout/auto_apply.py      approval queue / apply log CLI
 job_scout/runner/discover.py screen new postings -> queue
 job_scout/runner/run.py      apply to approved jobs (Greenhouse/Ashby/Lever)

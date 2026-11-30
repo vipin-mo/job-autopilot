@@ -16,6 +16,7 @@ import re
 from datetime import date
 
 import seen_store
+from company_key import company_key
 from paths import DATA_DIR, search_config
 
 STORE = DATA_DIR / "manual_only.json"
@@ -42,12 +43,22 @@ def company_matches(company, names):
     return False
 
 
+def matches_any(company, names_):
+    """company_matches on the name as written or on its company_key() after
+    profile/company_aliases.json ("IT" -> "initech labs" is Initech's), or
+    the same company_key() as a listed name."""
+    if company_matches(company, names_):
+        return True
+    k = company_key(company)
+    return bool(k) and (company_matches(k, names_) or k in {company_key(n) for n in names_})
+
+
 def names():
     return search_config().get("manual_only_companies", [])
 
 
 def is_manual_only(company):
-    return company_matches(company, names())
+    return matches_any(company, names())
 
 
 def load():
