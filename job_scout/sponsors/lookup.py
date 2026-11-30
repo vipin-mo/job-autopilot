@@ -10,26 +10,37 @@ Matching, in order (first hit wins):
   fein_group      another name filed under the same FEIN (or a DBA name)      0.97
   brand           the name is exactly ONE employer's key minus trailing generic
                   words ("Globex" = "Globex Technologies"); 4+ letters      0.95
-  fuzzy           difflib ratio >= 0.92, same first word, and the name has at
+  fuzzy           difflib ratio >= SPONSOR_FUZZY_MIN (0.92), same first word, and the name has at
                   least 2 words and 8 letters (a lone "ai" or "labs" never
                   fuzzy-matches)                                     the ratio
 Tiers (thresholds in .env):
-  strong     USCIS initial approvals in the latest 2 fiscal years >= SPONSOR_STRONG_USCIS (5),
-             or certified tech LCAs >= SPONSOR_STRONG_LCA (10)
+  strong     in ONE window, the latest 2 fiscal years of USCIS data (e.g. FY25–FY26):
+             USCIS initial approvals >= SPONSOR_STRONG_USCIS (5) AND certified tech
+             LCAs >= SPONSOR_STRONG_LCA (10), both signals. Tech LCAs count only
+             window years with all 4 DOL quarters loaded (a partial year shows
+             "partial, not counted"). A sponsors.json built before quarters were
+             recorded counts all its tech LCAs.
   some       at least 1 initial approval or tech LCA
+How sure the match is (match, confidence) is reported apart from the tier
+(how much they sponsor). A one-word common-English name matched exactly
+shows "exact_common" 0.90 until you confirm it; a name on file with no
+filings at all shows "empty" 0.0.
   not_found  no confident match: NO EVIDENCE, not proof they don't sponsor
   deny       profile/sponsor_overrides.json "deny" (and "allow" forces strong)
 SPONSOR_POLICY: strict (skip not_found and deny) | balanced (skip deny, flag
 not_found as no_h1b_history) | off (info only).
 Trend flag h1b_declining (info only): the latest full DOL fiscal year has
-under half the tech LCAs of the one before, which had at least 10.
+under SPONSOR_DECLINE_RATIO (0.5) of the tech LCAs of the one before, which
+had at least 10.
 
 Stdlib only.
 """
+import datetime as dt
 import difflib
 import functools
 import json
 import os
+import re
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -41,7 +52,8 @@ from company_key import load_aliases, normalize, pin_aliases, split_dba  # noqa:
 
 # Settings from .env, read the way fetch_jobs.py does: only these keys, the
 # shell's environment wins, and nothing secret enters this process.
-SETTINGS = ("SPONSOR_POLICY", "SPONSOR_STRONG_USCIS", "SPONSOR_STRONG_LCA")
+SETTINGS = ("SPONSOR_POLICY", "SPONSOR_STRONG_USCIS", "SPONSOR_STRONG_LCA", "SPONSOR_FUZZY_MIN",
+            "SPONSOR_DECLINE_RATIO")
 for _k, _v in paths.read_env_file().items():
     if _k in SETTINGS:
         os.environ.setdefault(_k, _v)
@@ -51,7 +63,7 @@ OVERRIDES_FILE = "sponsor_overrides.json"
 TIERS = ("strong", "some", "not_found")  # screening order; "deny" never gets screened
 POLICIES = ("strict", "balanced", "off")
 FLAG = "no_h1b_history"
-FUZZY_MIN = 0.92
+FUZZY_MIN = float(os.environ.get("SPONSOR_FUZZY_MIN", "0.92"))
 # Trailing words a filing name often adds to the brand: "Globex" files as
 # "Globex Technologies, Inc." or "Globex USA". Only these are stripped for
 # the brand match; anything else ("Globex Health") is a different name.
@@ -60,12 +72,14 @@ GENERIC_TAIL = {"technologies", "technology", "tech", "systems", "labs", "lab", 
                 "financial", "services", "service", "semiconductor", "ai", "company", "enterprise",
                 "enterprises", "solutions", "business", "global", "worldwide", "inc"}
 BRAND_MIN_LETTERS = 4
-DECLINE_FLAG, DECLINE_RATIO, DECLINE_MIN = "h1b_declining", 0.5, 10
+DECLINE_FLAG, DECLINE_MIN = "h1b_declining", 10
+DECLINE_RATIO = float(os.environ.get("SPONSOR_DECLINE_RATIO", "0.5"))
 # Lowercase entries of the system word list = common English words (proper
 # nouns are capitalized there). Used to warn about one-word company names
 # like "Lantern" or "Harbor" whose match is not exact.
 WORDS_FILE = Path("/usr/share/dict/words")
 EVERIFY_VALUES = ("yes", "no", "unknown")
+STALE_DAYS = 120  # DOL publishes a new quarter about every 90 days
 
 
 def policy():
@@ -93,7 +107,12 @@ class DB:
         # trend: the latest two DOL fiscal years with all 4 quarters loaded
         full = sorted(fy for fy, q in (self.meta.get("lca_quarters") or {}).items() if len(q) == 4)
         self.trend_fys = full[-2:] if len(full) >= 2 else []
+        # the "strong" window: the USCIS years (else the latest full DOL years);
+        # tech LCAs count only its fully loaded years (None: an old build, count all)
+        self.window = sorted(self.recent_fys) or full[-2:]
+        self.lca_window = [fy for fy in self.window if fy in full] if self.meta.get("lca_quarters") else None
         self.has_wage_level = bool(self.meta.get("wage_level_rows"))
+        self.has_title_levels = any("tech_titles" in r for r in list(self.records.values())[:50])
         self.by_key = defaultdict(list)
         for k in self.records:  # re-normalized: a normalize() fix needs no rebuild
             self.by_key[self._canon(normalize(k))].append(k)
@@ -149,7 +168,8 @@ def load_overrides(path=None):
     path = Path(path or overrides_path())
     data = json.loads(path.read_text()) if path.exists() else {}
     return {"allow": list(data.get("allow") or []), "deny": list(data.get("deny") or []),
-            "everify": dict(data.get("everify") or {})}
+            "everify": dict(data.get("everify") or {}),
+            "cap_exempt_maybe": list(data.get("cap_exempt_maybe") or [])}
 
 
 def _key(name, aliases):
@@ -224,12 +244,18 @@ def fuzzy_candidates(db, q, n=5, floor=FUZZY_MIN):
 
 def _sum(db, keys):
     tot = {"lca_total": 0, "lca_withdrawn": 0, "lca_tech": 0, "lca_tech_entry": 0, "fein_count": 0,
-           "lca_tech_by_fy": {}, "uscis_initial_by_fy": {}, "top_titles": [], "top_cities": []}
+           "lca_tech_wage1": 0, "lca_tech_wage2": 0, "tech_titles": {"entry": 0, "senior": 0, "unmarked": 0},
+           "lca_tech_by_fy": {}, "uscis_initial_by_fy": {}, "top_titles": [], "top_cities": [],
+           "mixed_names": [], "naics": []}
     titles, cities = {}, {}
     for k in keys:
         r = db.records[k]
-        for f in ("lca_total", "lca_withdrawn", "lca_tech", "lca_tech_entry"):
+        for f in ("lca_total", "lca_withdrawn", "lca_tech", "lca_tech_entry", "lca_tech_wage1", "lca_tech_wage2"):
             tot[f] += r.get(f, 0)
+        for lv, n in (r.get("tech_titles") or {}).items():
+            tot["tech_titles"][lv] = tot["tech_titles"].get(lv, 0) + n
+        tot["mixed_names"] += [m for m in r.get("mixed_names", []) if m not in tot["mixed_names"]]
+        tot["naics"] = sorted(set(tot["naics"]) | set(r.get("naics", [])))
         tot["fein_count"] += r.get("fein_count", len(r.get("fein") or []))
         for fy, n in r.get("lca_tech_by_fy", {}).items():
             tot["lca_tech_by_fy"][fy] = tot["lca_tech_by_fy"].get(fy, 0) + n
@@ -254,16 +280,66 @@ def declining(db, tot):
     return prev >= DECLINE_MIN and last < DECLINE_RATIO * prev
 
 
+def window_uscis(db, tot):
+    """Initial approvals in the window."""
+    return sum(tot["uscis_initial_by_fy"].get(fy, {}).get("approved", 0) for fy in db.window)
+
+
+def window_lca(db, tot):
+    """Certified tech LCAs in the window's fully loaded years (old build: all)."""
+    if db.lca_window is None:
+        return tot["lca_tech"]
+    return sum(tot["lca_tech_by_fy"].get(fy, 0) for fy in db.lca_window)
+
+
+def _fy(fy):
+    return f"FY{str(fy)[-2:]}"
+
+
 def _evidence(db, tot):
-    parts = [f"FY{str(fy)[-2:]}={tot['uscis_initial_by_fy'].get(fy, {}).get('approved', 0)}"
-             for fy in db.recent_fys]
-    if db.trend_fys:
-        lca = "tech LCA " + " ".join(f"FY{fy[-2:]}={tot['lca_tech_by_fy'].get(fy, 0)}" for fy in db.trend_fys)
-        lca += " ↓" if declining(db, tot) else ""
+    arrow = " ↓" if declining(db, tot) else ""
+    if not db.window:
+        return f"USCIS init n/a, tech LCA={tot['lca_tech']}{arrow}"
+    span = f"{_fy(db.window[0])}–{_fy(db.window[-1])}" if len(db.window) > 1 else _fy(db.window[0])
+    uscis = " ".join(f"{_fy(fy)}={tot['uscis_initial_by_fy'].get(fy, {}).get('approved', 0)}" for fy in db.window)
+    if db.lca_window is None:
+        lca = f"tech LCA {tot['lca_tech']} (all years){arrow}"
     else:
-        lca = f"tech LCA={tot['lca_tech']}"
-    entry = f", entry I/II={tot['lca_tech_entry']}" if db.has_wage_level else ""
-    return f"USCIS init {' '.join(parts) or 'n/a'}, {lca}{entry}"
+        per = " ".join(f"{_fy(fy)}={tot['lca_tech_by_fy'].get(fy, 0)}" for fy in db.lca_window)
+        partial = [_fy(fy) for fy in db.window if fy not in db.lca_window]
+        if partial:
+            per += ("; " if per else "") + f"{' '.join(partial)} partial, not counted"
+        lca = f"tech LCA {window_lca(db, tot)} ({per}{arrow})"
+    head = f"{span}: USCIS init {window_uscis(db, tot)} ({uscis}), {lca}"
+    if db.has_title_levels:
+        tt = tot["tech_titles"]
+        entry = (f", wage I={tot['lca_tech_wage1']} II={tot['lca_tech_wage2']}, "
+                 f"titles entry={tt['entry']} senior={tt['senior']} unmarked={tt['unmarked']}")
+    else:  # a sponsors.json built before wage I / II were split
+        entry = f", entry I/II={tot['lca_tech_entry']}" if db.has_wage_level else ""
+    return head + entry
+
+
+def _empty(tot):
+    """A name on file with nothing behind it: no LCA, no FEIN, no USCIS petition."""
+    return (not tot["lca_total"] and not tot["lca_withdrawn"] and not tot["fein_count"]
+            and not any(c["approved"] or c["denied"] for c in tot["uscis_initial_by_fy"].values()))
+
+
+# Likely cap-exempt employers (no H-1B lottery): universities and their
+# affiliates, nonprofit research organizations, government research labs.
+# A guess from the name or USCIS industry sector 61 (educational services);
+# only the employer can confirm. Add others in sponsor_overrides.json "cap_exempt_maybe".
+_CAP_EXEMPT = re.compile(r"(?i)\b(universit(y|ies)|college|polytechnic|institute of technology|school of medicine|"
+                         r"laborator(y|ies)|national lab|research (institute|center|foundation)|foundation|"
+                         r"hospital|medical center|health system|academy of sciences)\b")
+
+
+def cap_exempt_maybe(company, names, naics, overrides):
+    k = normalize(split_dba(company or "")[0])
+    if k and k in {normalize(n) for n in overrides.get("cap_exempt_maybe", [])}:
+        return True
+    return "61" in (naics or []) or any(_CAP_EXEMPT.search(n or "") for n in [company, *names])
 
 
 @functools.lru_cache(maxsize=1)
@@ -284,6 +360,29 @@ def common_word(company):
     return " " not in k and k in words
 
 
+def health(db=None, today=None, path=None):
+    """Warnings about the data the sponsor check relies on (empty if all is
+    well): sponsors.json older than STALE_DAYS, and no system word list (the
+    "match unconfirmed" warning needs it). A missing sponsors.json is
+    reported by its callers."""
+    path = Path(path or DB_PATH)
+    db = load_db(path) if db is None else db
+    today = today or dt.date.today()
+    out = []
+    if db is not None:
+        try:
+            built = dt.date.fromisoformat(db.meta["build_date"])
+        except (KeyError, TypeError, ValueError):
+            built = dt.date.fromtimestamp(path.stat().st_mtime) if path.exists() else None
+        if built and (today - built).days > STALE_DAYS:
+            out.append(f"WARNING: {path.name} is {(today - built).days} days old (built {built}; over "
+                       f"{STALE_DAYS}): download the newest DOL / USCIS files and run bash scripts/build_sponsors.sh")
+    if not _common_words():
+        out.append(f"WARNING: {WORDS_FILE} is missing or empty: the '{UNCONFIRMED}' warning for one-word "
+                   "company names is off")
+    return out
+
+
 def lookup(company, db=None, overrides=None):
     """{tier, evidence, matched_name, match, confidence, records, totals, everify}.
     tier is "not_found" with match "no_db" when sponsors.json isn't built."""
@@ -294,24 +393,35 @@ def lookup(company, db=None, overrides=None):
     q = aliases.get(q0, q0)
     res = {"company": company, "key": q, "tier": "not_found", "evidence": "", "matched_name": "",
            "match": None, "confidence": 0.0, "records": [], "totals": None, "flags": [], "merged": [],
+           "mixed_names": [], "cap_exempt_maybe": False,
            "pin": None, "aliased": q0 in aliases, "everify": everify(company, ov, aliases)}
     if db is None:
         res.update(match="no_db", evidence="sponsors.json not built")
     elif q:
         keys, how, conf, canon = _match(db, q)
-        if keys:
-            tot = _sum(db, keys)
-            recent = sum(tot["uscis_initial_by_fy"].get(fy, {}).get("approved", 0) for fy in db.recent_fys)
+        tot = _sum(db, keys) if keys else None
+        if keys and _empty(tot):
+            main = keys[0]
+            res.update(match="empty", confidence=0.0, records=keys, totals=tot,
+                       matched_name=(db.records[main].get("names") or [main])[0],
+                       evidence=f"name on file ({(db.records[main].get('names') or [main])[0]}), no H-1B filings")
+        elif keys:
             any_init = sum(c["approved"] for c in tot["uscis_initial_by_fy"].values())
             s_uscis, s_lca = thresholds()
-            tier = ("strong" if recent >= s_uscis or tot["lca_tech"] >= s_lca
+            tier = ("strong" if window_uscis(db, tot) >= s_uscis and window_lca(db, tot) >= s_lca
                     else "some" if any_init >= 1 or tot["lca_tech"] >= 1 else "not_found")
             main = max(keys, key=lambda k: db.records[k].get("lca_total", 0))
+            how = "alias" if how == "exact" and (q != q0 or q0 in aliases) else how  # incl. one you confirmed
+            if how == "exact" and q0 not in aliases and common_word(company):
+                how, conf = "exact_common", 0.90  # one common word: same name, maybe not the same company
+            names = [n for k in keys for n in db.records[k].get("names", [])]
             res.update(tier=tier, evidence=_evidence(db, tot), totals=tot, records=keys,
-                       match="alias" if how == "exact" and q != q0 else how, confidence=conf,
+                       match=how, confidence=conf,
                        matched_name=(db.records[main].get("names") or [main])[0],
                        flags=[DECLINE_FLAG] if declining(db, tot) else [],
                        merged=[] if q0 in aliases else merged_employers(db, keys),
+                       mixed_names=[] if q0 in aliases else tot["mixed_names"],
+                       cap_exempt_maybe=cap_exempt_maybe(company, names, tot["naics"], ov),
                        pin=db._canon(normalize(main)))
         else:
             res["evidence"] = "no H-1B record matched"
@@ -353,12 +463,25 @@ def merged_label(res, show=2):
     return f"⚠ merged {len(m)} employers ({'; '.join(names[:show])}{more})"
 
 
+def mixed_label(res):
+    """"⚠ FEIN names differ (Globex, Inc. vs Initech LLC)" ("" if none)."""
+    m = res.get("mixed_names") or []
+    return f"⚠ FEIN names differ ({res['matched_name']} vs {'; '.join(m[:2])})" if m else ""
+
+
+def match_label(res):
+    """"match:exact 1.00" — how sure we are WHO this is (apart from the tier)."""
+    if not res.get("match") or res["match"] == "no_db":
+        return "match:none"
+    return f"match:{res['match']} {res['confidence']:.2f}"
+
+
 def unconfirmed(res, aliases=None):
     """True when a match needs a human check: the posting company is one common
     English word and company_aliases.json has no entry for it. Any confidence,
     exact matches included: a one-word brand can equal an unrelated filer's
     name. `auto_apply.py sponsor-confirm NAME` adds the alias."""
-    if not res.get("match") or res["match"] == "no_db":
+    if not res.get("match") or res["match"] in ("no_db", "empty"):
         return False
     if not common_word(res["company"]):
         return False
@@ -414,7 +537,7 @@ def gate(res, policy_=None):
 
 
 def short(res):
-    """One review-line label: H1B:strong (USCIS init FY26=40 FY25=14, tech LCA=220)."""
+    """One review-line label: H1B:strong (FY25–FY26: USCIS init 54 (FY25=14 FY26=40), tech LCA 220 (...))."""
     if res["match"] == "no_db":
         return "H1B:? (sponsors.json not built)"
     if res["tier"] == "not_found" and not res["totals"]:

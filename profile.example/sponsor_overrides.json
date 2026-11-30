@@ -1,5 +1,6 @@
 {
  "allow": [],
  "deny": [],
- "everify": {}
+ "everify": {},
+ "cap_exempt_maybe": []
 }

@@ -10,7 +10,7 @@ approval.
   review [--write]                 numbered list of undecided queue jobs
                                    (--write also saves jobs/approval_list.md)
   approve 1 3 5-8 | --top N [--include-flagged] | --url URL ...
-  skip    2 4 | --url URL ...      hide from future reviews, never apply
+  skip    2 4 | --url URL ... [--note WHY]   hide from future reviews, never apply
   status                           approved/pending, today's submits, blocked
   next [--cap N]                   JSON work list for the browser agent
   record URL --status S --note T   S: submitted | unverified | blocked | failed
@@ -55,7 +55,7 @@ MAX_FAILED_ATTEMPTS = 2
 # Red flags that keep a job out of `approve --top N`; it can still be
 # approved explicitly by number or URL.
 GATING_FLAGS = {"requires_phd", "no_sponsorship", "requires_clearance", "us_citizen_only",
-                "no_h1b_history", "no_opt"}
+                "no_h1b_history", "no_opt", "defense_maybe"}
 # Statuses that stop the agent from touching a job again on its own.
 # "unverified" = submit was clicked but no confirmation seen: retrying could
 # file a duplicate application, so a human checks first.
@@ -123,12 +123,16 @@ def sponsor_label(j):
     r = sponsors.lookup(j["company"])
     if r["match"] == "no_db" and j.get("sponsor_tier"):
         h1b = f'H1B:{j["sponsor_tier"]} ({j.get("sponsor_evidence") or "saved"})'
-    else:
-        h1b = sponsors.short(r)
+    else:  # who it is (match) and how much they sponsor (H1B) are separate scores
+        h1b = f"{sponsors.match_label(r)} | {sponsors.short(r)}"
     if sponsors.unconfirmed(r):
         h1b += f" {sponsors.UNCONFIRMED} ({r['matched_name']})"
     if r.get("merged"):
         h1b += f" {sponsors.merged_label(r)}"
+    if r.get("mixed_names"):
+        h1b += f" {sponsors.mixed_label(r)}"
+    if r.get("cap_exempt_maybe"):
+        h1b += " cap_exempt_maybe: ask the employer"
     return h1b + ("" if r["everify"] == "yes" else f' E-Verify:{"no" if r["everify"] == "no" else "?"}')
 
 
@@ -155,6 +159,8 @@ def parse_numbers(tokens, n):
 def cmd_review(args):
     queue, approvals, log = load(TO_APPLY, []), load(APPROVALS, {}), load(APPLY_LOG, [])
     todo = undecided(queue, approvals, log)
+    for w in sponsors.health():
+        print(w)
     lines = [f"{i:>3}. {describe(j, sponsor=True)}\n     {j['url']}" for i, j in enumerate(todo, 1)]
     print("\n".join(lines) or "Nothing awaiting a decision.")
     if args.write:
@@ -188,7 +194,8 @@ def decide(args, decision):
             continue
         seen.add(nu)
         approvals[nu] = {"decision": decision, "date": now(), "url": j["url"],
-                         "company": j["company"], "title": j["title"]}
+                         "company": j["company"], "title": j["title"],
+                         **({"note": args.note} if getattr(args, "note", None) else {})}
         print(f"{decision}: {describe(j)}")
     save(APPROVALS, approvals)
 
@@ -323,9 +330,9 @@ def cmd_sponsor(args):
     if db is None:
         print("data/sponsors.json not built yet: run bash scripts/build_sponsors.sh")
     t = r["totals"] or {}
-    how = f"{r['match']}, confidence {r['confidence']:.2f}" if r["match"] else "no match"
     print(f"{name}  (key {r['key']!r})")
-    print(f"  tier       {r['tier']}  ({how})  policy {r['policy']} -> {r['policy_action']}")
+    print(f"  match      {sponsors.match_label(r).split(':', 1)[1]}   (how sure we are who this is)")
+    print(f"  tier       {r['tier']}   (how much they sponsor)  policy {r['policy']} -> {r['policy_action']}")
     print(f"  evidence   {r['evidence']}")
     if r["flags"]:
         print(f"  flags      {', '.join(r['flags'])}")
@@ -336,6 +343,12 @@ def cmd_sponsor(args):
         print(f"  {sponsors.merged_label(r).split(' (')[0]}: this match adds up different employers")
         for e in r["merged"]:
             print(f"    - {'; '.join(e['names'][:4])}  ({e['fein_count']} FEIN(s))")
+    if r.get("mixed_names"):
+        print(f"  ⚠ FEIN names differ: filed under the same FEIN as {r['matched_name']} "
+              f"(a rename, or a filing error): {'; '.join(r['mixed_names'])}")
+    if r.get("cap_exempt_maybe"):
+        print("  cap_exempt_maybe: may be cap-exempt (no lottery), going by its name or industry; "
+              "only the employer can confirm")
     if db is not None and r["records"]:
         legal = [n for k in r["records"] for n in db.records[k].get("names", [])]
         print(f"  legal names ({len(r['records'])} record(s), {t.get('fein_count', 0)} FEIN(s)): {'; '.join(legal[:8])}"
@@ -400,7 +413,7 @@ def confirm_one(name, allow_quit=False):
 
 def needs_confirm():
     """[(posting name, job count)] in the queue and latest fetch whose match shows
-    "⚠ match unconfirmed" or "⚠ merged", most jobs first. Manual-only companies
+    "⚠ match unconfirmed", "⚠ merged" or "⚠ FEIN names differ", most jobs first. Manual-only companies
     are left out: the tool never applies to them."""
     jobs = load(TO_APPLY, []) + load(DATA_DIR / "raw" / "latest.json", {}).get("jobs", [])
     counts, names = collections.Counter(), {}
@@ -414,7 +427,7 @@ def needs_confirm():
     out = []
     for k, n in counts.items():
         r = sponsors.lookup(names[k])
-        if sponsors.unconfirmed(r) or r["merged"]:
+        if sponsors.unconfirmed(r) or r["merged"] or r.get("mixed_names"):
             out.append((names[k], n))
     return sorted(out, key=lambda x: (-x[1], x[0].casefold()))
 
@@ -435,7 +448,7 @@ def cmd_sponsor_confirm(args):
     for i, (name, n) in enumerate(todo, 1):
         print(f"\n===== {i} of {len(todo)}: {name} ({n} job(s)) =====")
         r = sponsors.lookup(name)  # an earlier answer may have settled it
-        if not (sponsors.unconfirmed(r) or r["merged"]):
+        if not (sponsors.unconfirmed(r) or r["merged"] or r.get("mixed_names")):
             print("already settled by an earlier answer")
             done["settled"] += 1
             continue
@@ -465,6 +478,8 @@ def main():
         if name == "approve":
             s.add_argument("--top", type=int)
             s.add_argument("--include-flagged", action="store_true")
+        else:
+            s.add_argument("--note", help="why (saved in approvals.json)")
         s.set_defaults(fn=lambda a, d=decision: decide(a, d))
     sub.add_parser("status").set_defaults(fn=cmd_status)
     n = sub.add_parser("next"); n.add_argument("--cap", type=int); n.set_defaults(fn=cmd_next)

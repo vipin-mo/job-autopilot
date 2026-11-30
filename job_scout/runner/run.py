@@ -20,6 +20,8 @@ from playwright.sync_api import sync_playwright
 
 from . import adapters, answerer, banned_claims, config, form, gmail, workday
 import ats_hosts  # noqa: E402 — on sys.path via config
+import defense  # noqa: E402
+import manual_only  # noqa: E402
 import needs_you  # noqa: E402
 from sponsors import lookup as sponsors  # noqa: E402
 
@@ -59,11 +61,41 @@ def record(url, status, note, dry):
 
 
 def skip(url, reason, dry):
-    """Ineligible job: flip its approval to skip so it never comes back."""
+    """Ineligible job: flip its approval to skip so it never comes back; the
+    reason is saved with it (approvals.json "note")."""
     print(f"  {'[dry-run] would skip' if dry else 'skipped'}: {reason}")
     if not dry:
-        sh(["skip", "--url", url])
+        sh(["skip", "--url", url, "--note", reason[:300]])
     return "skipped"
+
+
+def pre_form_reason(job):
+    """Why this job must not be applied to now, or None. Checked right
+    before its form opens, because the lists may have changed since it was
+    approved: manual-only companies, and, if you need sponsorship, defense /
+    clearance jobs (defense.reason), the sponsor "deny" override and
+    SPONSOR_POLICY (a "skip" verdict; a no_h1b_history flag you approved
+    over stays approved)."""
+    company, title = job.get("company", ""), job.get("title", "")
+    if manual_only.is_manual_only(company):
+        return "manual-only company (apply by hand)"
+    if not NEEDS_SPONSOR:
+        return None
+    why = defense.reason(company, title)
+    if why:
+        return f"defense/clearance: {why}"
+    if sponsors.denied(company):
+        return "sponsor override: deny"
+    res = sponsors.lookup(company)
+    if sponsors.gate(res) == "skip":
+        return f"H1B:{res['tier']} (SPONSOR_POLICY={sponsors.policy()})"
+    return None
+
+
+def skip_before_form(job, dry):
+    """"skipped" (and the reason recorded) if pre_form_reason() blocks the job, else None."""
+    why = pre_form_reason(job)
+    return skip(job["url"], f"apply-time check: {why}", dry) if why else None
 
 
 def ineligible_reason(job, posting_text):
@@ -163,8 +195,6 @@ def apply_one(page, job, run_dir, dry):
 
     if NEEDS_SPONSOR and "no_sponsorship" in (job.get("red_flags") or []):
         return skip(job["url"], "queue flag: no_sponsorship", dry)
-    if NEEDS_SPONSOR and sponsors.denied(job["company"]):  # deny added after approval
-        return skip(job["url"], "sponsor override: deny", dry)
     page.goto(job["url"], wait_until="domcontentloaded", timeout=60000)
     page.wait_for_timeout(3000)
     text = form.page_text(page, 30000)
@@ -188,8 +218,12 @@ def apply_one(page, job, run_dir, dry):
 
         def dump(tag, data):  # per-step fields/answers for debugging
             (run_dir / f"{job['slug']}-{tag}.json").write_text(json.dumps(data, indent=1))
-        return workday.apply(page, job, dry, record, shot, inflight, dump)
+        return workday.apply(page, job, dry, record, shot, inflight, dump,
+                             recheck=lambda: skip_before_form(job, dry))
 
+    skipped = skip_before_form(job, dry)
+    if skipped:
+        return skipped
     ad.open_form(page, job["url"])
     why = left_ats(page, ad)
     if why:
