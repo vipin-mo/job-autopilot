@@ -21,10 +21,13 @@ Tiers (thresholds in .env):
   deny       profile/sponsor_overrides.json "deny" (and "allow" forces strong)
 SPONSOR_POLICY: strict (skip not_found and deny) | balanced (skip deny, flag
 not_found as no_h1b_history) | off (info only).
+Trend flag h1b_declining (info only): the latest full DOL fiscal year has
+under half the tech LCAs of the one before, which had at least 10.
 
 Stdlib only.
 """
 import difflib
+import functools
 import json
 import os
 import sys
@@ -57,6 +60,11 @@ GENERIC_TAIL = {"technologies", "technology", "tech", "systems", "labs", "lab", 
                 "financial", "services", "service", "semiconductor", "ai", "company", "enterprise",
                 "enterprises", "solutions", "business", "global", "worldwide", "inc"}
 BRAND_MIN_LETTERS = 4
+DECLINE_FLAG, DECLINE_RATIO, DECLINE_MIN = "h1b_declining", 0.5, 10
+# Lowercase entries of the system word list = common English words (proper
+# nouns are capitalized there). Used to warn about one-word company names
+# like "Lantern" or "Harbor" whose match is not exact.
+WORDS_FILE = Path("/usr/share/dict/words")
 EVERIFY_VALUES = ("yes", "no", "unknown")
 
 
@@ -82,6 +90,10 @@ class DB:
         fys = self.meta.get("uscis_fys") or sorted(
             {int(fy) for r in self.records.values() for fy in r.get("uscis_initial_by_fy", {})}, reverse=True)
         self.recent_fys = [str(fy) for fy in sorted(fys, reverse=True)[:2]]
+        # trend: the latest two DOL fiscal years with all 4 quarters loaded
+        full = sorted(fy for fy, q in (self.meta.get("lca_quarters") or {}).items() if len(q) == 4)
+        self.trend_fys = full[-2:] if len(full) >= 2 else []
+        self.has_wage_level = bool(self.meta.get("wage_level_rows"))
         self.by_key = defaultdict(list)
         for k in self.records:  # re-normalized: a normalize() fix needs no rebuild
             self.by_key[self._canon(normalize(k))].append(k)
@@ -211,22 +223,65 @@ def fuzzy_candidates(db, q, n=5, floor=FUZZY_MIN):
 
 
 def _sum(db, keys):
-    tot = {"lca_total": 0, "lca_withdrawn": 0, "lca_tech": 0, "lca_tech_entry": 0, "uscis_initial_by_fy": {}}
+    tot = {"lca_total": 0, "lca_withdrawn": 0, "lca_tech": 0, "lca_tech_entry": 0, "fein_count": 0,
+           "lca_tech_by_fy": {}, "uscis_initial_by_fy": {}, "top_titles": [], "top_cities": []}
+    titles, cities = {}, {}
     for k in keys:
         r = db.records[k]
         for f in ("lca_total", "lca_withdrawn", "lca_tech", "lca_tech_entry"):
             tot[f] += r.get(f, 0)
+        tot["fein_count"] += r.get("fein_count", len(r.get("fein") or []))
+        for fy, n in r.get("lca_tech_by_fy", {}).items():
+            tot["lca_tech_by_fy"][fy] = tot["lca_tech_by_fy"].get(fy, 0) + n
         for fy, c in r.get("uscis_initial_by_fy", {}).items():
             t = tot["uscis_initial_by_fy"].setdefault(fy, {"approved": 0, "denied": 0})
             t["approved"] += c.get("approved", 0)
             t["denied"] += c.get("denied", 0)
+        for t, n in r.get("top_titles", []):
+            titles[t] = titles.get(t, 0) + n
+        for c, n in r.get("top_cities", []):
+            cities[c] = cities.get(c, 0) + n
+    tot["top_titles"] = sorted(titles.items(), key=lambda x: (-x[1], x[0]))[:5]
+    tot["top_cities"] = sorted(cities.items(), key=lambda x: (-x[1], x[0]))[:3]
     return tot
+
+
+def declining(db, tot):
+    """True if tech LCAs fell below DECLINE_RATIO of the year before (which had >= DECLINE_MIN)."""
+    if not db.trend_fys:
+        return False
+    prev, last = (tot["lca_tech_by_fy"].get(fy, 0) for fy in db.trend_fys)
+    return prev >= DECLINE_MIN and last < DECLINE_RATIO * prev
 
 
 def _evidence(db, tot):
     parts = [f"FY{str(fy)[-2:]}={tot['uscis_initial_by_fy'].get(fy, {}).get('approved', 0)}"
              for fy in db.recent_fys]
-    return f"USCIS init {' '.join(parts) or 'n/a'}, tech LCA={tot['lca_tech']}"
+    if db.trend_fys:
+        lca = "tech LCA " + " ".join(f"FY{fy[-2:]}={tot['lca_tech_by_fy'].get(fy, 0)}" for fy in db.trend_fys)
+        lca += " ↓" if declining(db, tot) else ""
+    else:
+        lca = f"tech LCA={tot['lca_tech']}"
+    entry = f", entry I/II={tot['lca_tech_entry']}" if db.has_wage_level else ""
+    return f"USCIS init {' '.join(parts) or 'n/a'}, {lca}{entry}"
+
+
+@functools.lru_cache(maxsize=1)
+def _common_words():
+    try:
+        return frozenset(w.strip() for w in WORDS_FILE.read_text().splitlines() if w.strip().islower())
+    except OSError:
+        return frozenset()
+
+
+def common_word(company):
+    """True if the name is one common English word ("Lantern", "Harbor");
+    None if no word list is available on this system."""
+    words = _common_words()
+    if not words:
+        return None
+    k = normalize(split_dba(company or "")[0])
+    return " " not in k and k in words
 
 
 def lookup(company, db=None, overrides=None):
@@ -238,7 +293,7 @@ def lookup(company, db=None, overrides=None):
     q0 = normalize(split_dba(company or "")[0])
     q = aliases.get(q0, q0)
     res = {"company": company, "key": q, "tier": "not_found", "evidence": "", "matched_name": "",
-           "match": None, "confidence": 0.0, "records": [], "totals": None,
+           "match": None, "confidence": 0.0, "records": [], "totals": None, "flags": [],
            "everify": everify(company, ov, aliases)}
     if db is None:
         res.update(match="no_db", evidence="sponsors.json not built")
@@ -254,7 +309,8 @@ def lookup(company, db=None, overrides=None):
             main = max(keys, key=lambda k: db.records[k].get("lca_total", 0))
             res.update(tier=tier, evidence=_evidence(db, tot), totals=tot, records=keys,
                        match="alias" if how == "exact" and q != q0 else how, confidence=conf,
-                       matched_name=(db.records[main].get("names") or [main])[0])
+                       matched_name=(db.records[main].get("names") or [main])[0],
+                       flags=[DECLINE_FLAG] if declining(db, tot) else [])
         else:
             res["evidence"] = "no H-1B record matched"
     allow = {_key(n, aliases) for n in ov["allow"]}

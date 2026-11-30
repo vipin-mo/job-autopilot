@@ -46,12 +46,15 @@ def make_xlsx(path, rows):
 
 
 DOL_HEADER = ["CASE_NUMBER", "CASE_STATUS", "DECISION_DATE", "VISA_CLASS", "SOC_CODE", "EMPLOYER_NAME",
-              "TRADE_NAME_DBA", "EMPLOYER_FEIN", "PW_WAGE_LEVEL"]
+              "TRADE_NAME_DBA", "EMPLOYER_FEIN", "PW_WAGE_LEVEL", "JOB_TITLE", "WORKSITE_CITY", "WORKSITE_STATE"]
 # 46295 = 2026-09-30, 46200 = 2026-06-26
 DOL_ROWS = [
-    ["I-1", "Certified", 46295, "H-1B", "15-1252.00", "Globex, Inc.", "", "11-1111111", "I"],
-    ["I-2", "Certified", 46200, "H-1B", "15-1252.00", "Globex Inc", "", "11-1111111", "III"],
-    ["I-3", "Certified", 46200, "H-1B", "13-1111.00", "Globex Web Services LLC", "", "11-1111111", "II"],
+    ["I-1", "Certified", 46295, "H-1B", "15-1252.00", "Globex, Inc.", "", "11-1111111", "I",
+     "Software Engineer", "SPRINGFIELD", "il"],
+    ["I-2", "Certified", 46200, "H-1B", "15-1252.00", "Globex Inc", "", "11-1111111", "III",
+     "software  engineer", "Springfield,", "IL"],
+    ["I-3", "Certified", 46200, "H-1B", "13-1111.00", "Globex Web Services LLC", "", "11-1111111", "II",
+     "Analyst", "Shelbyville", "IL"],
     ["I-4", "Certified - Withdrawn", 46200, "H-1B", "15-1252.00", "Globex, Inc.", "", "11-1111111", "I"],
     ["I-5", "Denied", 46200, "H-1B", "15-1252.00", "Globex, Inc.", "", "11-1111111", "I"],
     ["I-6", "Certified", 46200, "E-3 Australian", "15-1252.00", "Globex, Inc.", "", "11-1111111", "I"],
@@ -106,6 +109,12 @@ def test_builder_counts_dol(built):
     assert g["fein"] == ["111111111"]
     assert "Globex Web Services LLC" in g["names"]   # merged by FEIN
     assert "globex web services" not in db           # not a record of its own
+    assert g["fein_count"] == 1
+    assert g["top_titles"] == [["Software Engineer", 2], ["Analyst", 1]]   # case/space-blind
+    assert g["top_cities"] == [["Springfield, IL", 2], ["Shelbyville, IL", 1]]
+    assert g["lca_tech_by_fy"] == {"2026": 2}         # 2026-06-26 and 2026-09-30 are FY2026
+    assert db["_meta"]["lca_quarters"] == {"2026": [3, 4]}
+    assert db["_meta"]["wage_level_rows"] > 0
     i = db["initech"]
     assert i["lca_tech"] == 2 and i["lca_tech_entry"] == 1 and "Initech Cloud" in i["names"]
 
@@ -133,6 +142,13 @@ def test_builder_counts_a_case_once_across_quarters_with_newest_status(tmp_path)
     g = db["globex"]
     assert (g["lca_total"], g["lca_withdrawn"], g["lca_tech"]) == (1, 1, 1)
     assert db["_meta"]["rows"]["LCA_FY2026_Q1.xlsx"]["duplicate_case"] == 1
+
+
+def test_fiscal_year():
+    assert build_db.fiscal_year("2025-10-01") == (2026, 1)
+    assert build_db.fiscal_year("2026-03-31") == (2026, 2)
+    assert build_db.fiscal_year("2026-04-01") == (2026, 3)
+    assert build_db.fiscal_year("2026-09-30") == (2026, 4)
 
 
 def test_builder_fails_loudly_on_missing_columns(tmp_path):
@@ -233,9 +249,54 @@ def test_tier_thresholds(db, monkeypatch):
 
 def test_evidence_and_short_label(db):
     r = look(db, "Acme AI")
-    assert r["evidence"] == "USCIS init FY26=0 FY25=0, tech LCA=12"
+    assert r["evidence"] == "USCIS init FY26=0 FY25=0, tech LCA=12"   # old build: no trend, no wage data
     assert L.short(r) == "H1B:strong (USCIS init FY26=0 FY25=0, tech LCA=12)"
     assert L.short(look(db, "Nobody Here")) == "H1B:not_found"
+
+
+TREND = {
+    "_meta": {"uscis_fys": [2026, 2025], "lca_quarters": {"2024": [4], "2025": [1, 2, 3, 4], "2026": [1, 2, 3, 4]},
+              "wage_level_rows": 100},
+    "falling": dict(rec(["Falling Inc"], tech=160), lca_tech_by_fy={"2025": 120, "2026": 40}, lca_tech_entry=30),
+    "half": dict(rec(["Half Inc"], tech=30), lca_tech_by_fy={"2025": 20, "2026": 10}),
+    "small": dict(rec(["Small Inc"], tech=12), lca_tech_by_fy={"2025": 9, "2026": 3}),
+    "rising": dict(rec(["Rising Inc"], tech=50), lca_tech_by_fy={"2025": 10, "2026": 40}),
+}
+
+
+def test_declining_flag_and_trend_evidence():
+    db = L.DB(json.loads(json.dumps(TREND)), aliases={})
+    r = look(db, "Falling")
+    assert r["flags"] == ["h1b_declining"]
+    assert r["evidence"] == "USCIS init FY26=0 FY25=0, tech LCA FY25=120 FY26=40 ↓, entry I/II=30"
+    assert look(db, "Half")["flags"] == []          # exactly 50%: not below
+    assert look(db, "Small")["flags"] == []         # FY25 under 10
+    assert look(db, "Rising")["flags"] == []
+    assert "↓" not in look(db, "Rising")["evidence"]
+
+
+def test_trend_needs_two_full_fiscal_years():
+    data = json.loads(json.dumps(TREND))
+    data["_meta"]["lca_quarters"]["2026"] = [1, 2]   # FY2026 half loaded
+    db = L.DB(data, aliases={})
+    r = look(db, "Falling")
+    assert r["flags"] == [] and "tech LCA=160" in r["evidence"]
+
+
+def test_common_word(monkeypatch, tmp_path):
+    words = tmp_path / "words"
+    words.write_text("lantern\nharbor\nGlobex\nkite\n")
+    monkeypatch.setattr(L, "WORDS_FILE", words)
+    L._common_words.cache_clear()
+    try:
+        assert L.common_word("Lantern") and L.common_word("Harbor, Inc.")
+        assert not L.common_word("Globex")            # capitalized there: a proper noun
+        assert not L.common_word("Lantern Works")     # two words
+        monkeypatch.setattr(L, "WORDS_FILE", tmp_path / "missing")
+        L._common_words.cache_clear()
+        assert L.common_word("Lantern") is None
+    finally:
+        L._common_words.cache_clear()
 
 
 def test_overrides(db):
@@ -320,6 +381,27 @@ def test_screen_order_tier_first():
     for j, t in zip(jobs, ["not_found", "strong", "some", "some", "strong"]):
         j["sponsor_tier"] = t
     assert [j["url"][-1] for j in discover.screen_order(jobs)] == ["2", "5", "4", "3", "1"]
+
+
+def test_sponsor_check_adds_declining_flag():
+    db = L.DB(json.loads(json.dumps(TREND)), aliases={})
+    kept, _, _ = discover.sponsor_check([_job(1, "Falling")], "balanced", lambda c: L.lookup(c, db=db, overrides=NO_OV))
+    assert kept[0]["red_flags"] == ["h1b_declining"] and kept[0]["sponsor_tier"] == "strong"
+
+
+@pytest.mark.parametrize("url,want", [
+    ("https://boards.greenhouse.io/globex/jobs/123", "greenhouse:globex"),
+    ("https://job-boards.greenhouse.io/Globex/jobs/123?gh_jid=123", "greenhouse:globex"),
+    ("https://boards.greenhouse.io/embed/job_app?for=initech&token=1", "greenhouse:initech"),
+    ("https://jobs.ashbyhq.com/hooli/8df4-aba8", "ashby:hooli"),
+    ("https://jobs.lever.co/vandelay/abc", "lever:vandelay"),
+    ("https://acme.wd5.myworkdayjobs.com/en-US/External/job/X_R1", "workday:acme"),
+    ("https://go.example.nyc/1q7?s=A", "go.example.nyc"),
+    ("https://globex.greenhouse.io.example.net/jobs/1", "globex.greenhouse.io.example.net"),  # lookalike: just a host
+    ("", "no link"),
+])
+def test_board_of(url, want):
+    assert auto_apply.board_of(url) == want
 
 
 def test_gating_flags_cover_sponsor_and_opt():

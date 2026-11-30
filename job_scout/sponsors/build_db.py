@@ -11,6 +11,8 @@ Inputs (download by hand, see README "H-1B sponsor history"):
 Per employer:
   lca_total       certified H-1B LCAs           lca_withdrawn  certified-withdrawn ones
   lca_tech        certified, SOC code 15-*      lca_tech_entry tech LCAs at wage level I/II
+  lca_tech_by_fy  {FY: tech LCAs} by decision date (FY starts Oct 1)
+  top_titles, top_cities   most common job titles / worksites (to check a match)
   uscis_initial_by_fy  {FY: {approved, denied}} from "New Employment" petitions
                        (new hires, including change of status from F-1)
   last_seen       latest LCA decision date
@@ -42,14 +44,16 @@ RAW = DATA_DIR / "sponsor_raw"
 OUT = DATA_DIR / "sponsors.json"
 
 DOL_REQUIRED = ("CASE_STATUS", "VISA_CLASS", "DECISION_DATE", "EMPLOYER_NAME", "EMPLOYER_FEIN", "SOC_CODE")
-DOL_OPTIONAL = ("TRADE_NAME_DBA", "PW_WAGE_LEVEL", "CASE_NUMBER")
+DOL_OPTIONAL = ("TRADE_NAME_DBA", "PW_WAGE_LEVEL", "CASE_NUMBER", "JOB_TITLE", "WORKSITE_CITY", "WORKSITE_STATE")
 USCIS_COLS = {"fy": "Fiscal Year", "name": "Employer (Petitioner) Name", "tax": "Tax ID",
               "approved": "New Employment Approval", "denied": "New Employment Denial"}
 MAX_NAMES, MAX_FEINS, MAX_FAIL_SAMPLES = 15, 10, 20
+TOP_TITLES, TOP_CITIES = 5, 3
 
 
 class Employer:
-    __slots__ = ("names", "fein", "lca_total", "lca_withdrawn", "lca_tech", "lca_tech_entry", "uscis", "last_seen")
+    __slots__ = ("names", "fein", "lca_total", "lca_withdrawn", "lca_tech", "lca_tech_entry", "uscis", "last_seen",
+                 "tech_by_fy", "titles", "cities")
 
     def __init__(self):
         self.names = collections.Counter()
@@ -57,10 +61,23 @@ class Employer:
         self.lca_total = self.lca_withdrawn = self.lca_tech = self.lca_tech_entry = 0
         self.uscis = {}
         self.last_seen = ""
+        self.tech_by_fy = collections.Counter()
+        self.titles = {}  # casefolded title -> [title as first written, count]
+        self.cities = collections.Counter()
+
+    def add_title(self, title, n=1):
+        t = " ".join((title or "").split())
+        if t:
+            e = self.titles.setdefault(t.casefold(), [t, 0])
+            e[1] += n
 
     def absorb(self, o):
         self.names.update(o.names)
         self.fein |= o.fein
+        self.tech_by_fy.update(o.tech_by_fy)
+        self.cities.update(o.cities)
+        for t, n in o.titles.values():
+            self.add_title(t, n)
         for f in ("lca_total", "lca_withdrawn", "lca_tech", "lca_tech_entry"):
             setattr(self, f, getattr(self, f) + getattr(o, f))
         for fy, c in o.uscis.items():
@@ -74,10 +91,14 @@ class Employer:
         return {normalize(part) for n in self.names for part in split_dba(n)} - {""}
 
     def to_json(self):
+        titles = sorted(self.titles.values(), key=lambda e: (-e[1], e[0]))[:TOP_TITLES]
         return {"names": [n for n, _ in self.names.most_common(MAX_NAMES)],
-                "fein": sorted(self.fein)[:MAX_FEINS],
+                "fein": sorted(self.fein)[:MAX_FEINS], "fein_count": len(self.fein),
                 "lca_total": self.lca_total, "lca_withdrawn": self.lca_withdrawn,
                 "lca_tech": self.lca_tech, "lca_tech_entry": self.lca_tech_entry,
+                "lca_tech_by_fy": {fy: self.tech_by_fy[fy] for fy in sorted(self.tech_by_fy)},
+                "top_titles": [[t, n] for t, n in titles],
+                "top_cities": [[c, n] for c, n in self.cities.most_common(TOP_CITIES)],
                 "uscis_initial_by_fy": {fy: self.uscis[fy] for fy in sorted(self.uscis)},
                 "last_seen": self.last_seen}
 
@@ -95,6 +116,12 @@ def _status(s):
 def _fein(s):
     d = re.sub(r"\D", "", s or "")
     return d if len(d) == 9 else ""
+
+
+def fiscal_year(iso):
+    """US federal fiscal year (starts Oct 1) and its quarter: "2025-10-01" -> (2026, 1)."""
+    y, m = int(iso[:4]), int(iso[5:7])
+    return (y + 1, (m - 10) // 3 + 1) if m >= 10 else (y, (m + 2) // 3 + 1)
 
 
 def _int(s):
@@ -122,13 +149,14 @@ def _show_sample(source, header, samples, keep):
         print(f"   sample {i}: " + json.dumps({k: s.get(k, "") for k in keep}, ensure_ascii=False))
 
 
-def read_dol(path, groups, fails, stats, limit=None, show=3, seen_cases=None):
+def read_dol(path, groups, fails, stats, limit=None, show=3, seen_cases=None, quarters=None):
     rows = xlsx.iter_rows(path, columns=set(DOL_REQUIRED + DOL_OPTIONAL))
     header = next(rows)
     missing = [c for c in DOL_REQUIRED if c not in header]
     if missing:
         raise SystemExit(f"{path.name}: missing required column(s) {missing}; columns are {header}")
     src, samples, t0 = path.name, [], time.time()
+    quarters = set() if quarters is None else quarters
     st = stats.setdefault(src, collections.Counter())
     for n, r in enumerate(rows, 1):
         if len(samples) < show:
@@ -172,15 +200,28 @@ def read_dol(path, groups, fails, stats, limit=None, show=3, seen_cases=None):
             emp.names[dba] += 0  # a known variant, never the primary name
         if fein:
             emp.fein.add(fein)
+        if decided:
+            fy, q = fiscal_year(decided)
+            quarters.add((fy, q))
         if status == "certified-withdrawn":
             emp.lca_withdrawn += 1
             st["kept_withdrawn"] += 1
         else:
             emp.lca_total += 1
             st["kept_certified"] += 1
+            emp.add_title(r.get("JOB_TITLE"))
+            city = " ".join((r.get("WORKSITE_CITY") or "").split()).strip(" ,.;")
+            state = (r.get("WORKSITE_STATE") or "").strip(" ,.").upper()
+            if city:
+                emp.cities[f"{city.title()}, {state}" if state else city.title()] += 1
+            wage = (r.get("PW_WAGE_LEVEL") or "").strip().upper()
+            if wage:
+                st["wage_level_present"] += 1
             if (r.get("SOC_CODE") or "").strip().startswith("15-"):
                 emp.lca_tech += 1
-                if (r.get("PW_WAGE_LEVEL") or "").strip().upper() in ("I", "II"):
+                if decided:
+                    emp.tech_by_fy[str(fy)] += 1
+                if wage in ("I", "II"):
                     emp.lca_tech_entry += 1
         if decided and decided > emp.last_seen:
             emp.last_seen = decided
@@ -273,11 +314,11 @@ def read_uscis(path, db, fails, stats, uscis_only, show=3):
 
 
 def build(dol_files, uscis_files, limit=None):
-    groups, fails, stats, seen_cases = {}, Failures(), {}, set()
+    groups, fails, stats, seen_cases, quarters = {}, Failures(), {}, set(), set()
     # newest file first: a case listed in two quarters (its status changed)
     # is counted once, with its latest status
     for p in sorted(dol_files, key=lambda x: x.name, reverse=True):
-        read_dol(p, groups, fails, stats, limit=limit, seen_cases=seen_cases)
+        read_dol(p, groups, fails, stats, limit=limit, seen_cases=seen_cases, quarters=quarters)
     db, uscis_only = merge_by_name(groups), set()
     for p in uscis_files:
         read_uscis(p, db, fails, stats, uscis_only)
@@ -289,6 +330,9 @@ def build(dol_files, uscis_files, limit=None):
         "rows": {k: dict(v) for k, v in stats.items()},
         "employers": len(db),
         "uscis_fys": fys,
+        # DOL fiscal quarters with decisions: the trend flag only compares full years
+        "lca_quarters": {str(fy): sorted(q for f, q in quarters if f == fy) for fy in sorted({f for f, _ in quarters})},
+        "wage_level_rows": sum(v.get("wage_level_present", 0) for v in stats.values()),
         "parse_failures": {f"{s}: {r}": n for (s, r), n in fails.count.items()},
     }
     return out, fails

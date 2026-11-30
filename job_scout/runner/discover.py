@@ -128,8 +128,9 @@ def sponsor_check(jobs, policy=None, lookup=None):
         if action == "skip":
             skipped.append((j, f"H1B:{r['tier']} (SPONSOR_POLICY={policy})"))
             continue
-        if action == "flag":
-            j["red_flags"] = sorted(set((j.get("red_flags") or []) + [sponsors.FLAG]))
+        extra = list(r.get("flags") or []) + ([sponsors.FLAG] if action == "flag" else [])
+        if extra:
+            j["red_flags"] = sorted(set((j.get("red_flags") or []) + extra))
         kept.append(j)
     return kept, skipped, results
 
@@ -152,6 +153,15 @@ def sponsor_report(jobs, results, dry_run, n=15):
             print("matches with confidence < 1.0 (check with auto_apply.py sponsor NAME), lowest first:")
         for r in low:
             print(f"  {r['confidence']:.3f} {r['match']:<10} {r['company']!r} -> {r['matched_name']!r}: {r['tier']}")
+        common = [r for r in results if r["match"] and r["match"] != "no_db" and r["confidence"] < 1.0
+                  and sponsors.common_word(r["company"])]
+        if common:
+            print("one common English word, match not exact (check these first):")
+        for r in sorted(common, key=lambda r: r["company"].lower()):
+            print(f"  {r['confidence']:.3f} {r['match']:<10} {r['company']!r} -> {r['matched_name']!r}: {r['tier']}")
+        down = [r for r in results if sponsors.DECLINE_FLAG in (r.get("flags") or [])]
+        if down:
+            print(f"{sponsors.DECLINE_FLAG}: " + "; ".join(f"{r['company']} ({r['evidence']})" for r in down))
 
 
 def screen(page, j, failures):

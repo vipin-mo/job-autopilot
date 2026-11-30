@@ -200,8 +200,16 @@ Add aliases (`"variant": "canonical"`) in `profile/company_aliases.json`;
 the manual-only check uses them too. Force a tier in
 `profile/sponsor_overrides.json`: `{"allow": [...], "deny": [...], "everify": {...}}`.
 
+`h1b_declining` (info only) means the latest full DOL fiscal year has under
+half the tech LCAs of the year before, which had at least 10. The evidence
+then reads e.g. `tech LCA FY25=120 FY26=40 ↓`. Evidence also shows
+entry-level (wage level I/II) tech LCAs. `discover --dry-run` lists
+matches below confidence 1.0, one-word common-English company names whose
+match isn't exact, and declining companies.
+
 ```bash
-python3 job_scout/auto_apply.py sponsor Globex        # full lookup: matched names, near misses
+python3 job_scout/auto_apply.py sponsor Globex        # legal names, FEINs, top titles/cities, your jobs' boards
+python3 job_scout/auto_apply.py sponsor Globex --json # the full lookup result
 python3 job_scout/auto_apply.py everify Globex yes    # after checking e-verify.gov/e-verify-employer-search
 ```
 
