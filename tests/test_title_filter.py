@@ -57,11 +57,30 @@ NON_SOFTWARE = [
     "Field Service Engineer, Entry Level",
     "RF / Analog Mixed-Signal Design Engineer, New Grad",
 ]
-ALL = TITLES + [(t, False) for t in NON_SOFTWARE]
+# volume exclusions: sales/support/admin roles the include terms let through
+MORE = [
+    ("(New Grad) Account Development Representative II", False),
+    ("Sales Development Representative, New Grad", False),
+    ("SDR - Entry Level", False),
+    ("BDR, University Grad", False),
+    ("Capital Markets Specialist I (Early Career)", False),
+    ("Support Engineer I", False),
+    ("Contract Student Worker - Software Engineer", False),
+    ("Contract Student - Software Engineer (20 hrs/week)", False),
+    ("Software Engineer, Full Stack (High Seniority)", False),
+    ("Salesforce Developer, Entry Level", False),
+    ("Salesforce Administrator - New Grad", False),
+    ("Salesforce Platform Admin, Early Career", False),
+    ("Customer Engineer", True),
+    ("Solutions Engineer, New Grad", True),
+    ("Machine Learning Specialist Engineer", True),
+    ("Software Engineer, Salesforce Platform", True),
+]
+ALL = TITLES + [(t, False) for t in NON_SOFTWARE] + MORE
 
 
 def test_counts():
-    assert len(TITLES) == 30 and len(NON_SOFTWARE) == 10
+    assert len(TITLES) == 30 and len(NON_SOFTWARE) == 10 and len(MORE) == 16
 
 
 def test_print_table():

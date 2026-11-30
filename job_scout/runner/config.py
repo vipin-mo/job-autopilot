@@ -89,6 +89,9 @@ HEADLESS = get("RUNNER_HEADLESS", "1") != "0"
 # `claude` CLI (Claude Code, uses its own login), run with every tool disabled.
 CLAUDE_BIN = get("RUNNER_CLAUDE_BIN", "claude")
 CLAUDE_MODEL = get("RUNNER_CLAUDE_MODEL", "claude-opus-5-5")
+# Eligibility screening (one call per posting, the high-volume step) runs on
+# this model; answers, essays, cover letters and tailoring stay on CLAUDE_MODEL.
+SCREEN_MODEL = get("RUNNER_SCREEN_MODEL", "claude-sonnet-5-5")
 # Eligibility gate (checked on the live posting before any form is touched):
 # target role (rubric.md), in-country, experience cap, sponsorship if you need
 # it, pay above MIN_PAY.

@@ -142,17 +142,23 @@ def eligibility(posting_text, company, title):
     prompt = (f"<rubric>\n{rubric}\n</rubric>\n<country>{country}</country>\n"
               f"<max_years>{max_years}</max_years>\n\n<job company={json.dumps(company)} title={json.dumps(title)}>\n"
               f"{posting_text[:30000]}\n</job>")
-    return answer_api.ask_structured(ELIGIBILITY_SYSTEM, prompt, ELIGIBILITY_SCHEMA)
+    return answer_api.ask_structured(ELIGIBILITY_SYSTEM, prompt, ELIGIBILITY_SCHEMA, model=config.SCREEN_MODEL)
 
 
 def assert_sandboxed():
-    """Refuse to run if the CLI answer model would have any tool or connector.
-    (The API backend never sends tools, so there is nothing to check.)"""
+    """Refuse to run if the CLI would give either model (screening or
+    answers) any tool or connector. (The API backend never sends tools, so
+    there is nothing to check.)"""
     if answer_api.use_api():
         return
+    for model in dict.fromkeys((config.SCREEN_MODEL, config.CLAUDE_MODEL)):
+        _assert_sandboxed(model)
+
+
+def _assert_sandboxed(model):
     with tempfile.TemporaryDirectory() as empty:
         proc = subprocess.run(
-            [config.CLAUDE_BIN, "-p", *answer_api.LOCKDOWN, "--model", config.CLAUDE_MODEL,
+            [config.CLAUDE_BIN, "-p", *answer_api.LOCKDOWN, "--model", model,
              "--output-format", "stream-json", "--verbose"],
             input="reply ok", capture_output=True, text=True, cwd=empty, timeout=300,
             env=config.child_env())
@@ -163,7 +169,7 @@ def assert_sandboxed():
             continue
         if ev.get("subtype") == "init":
             if ev.get("tools") or ev.get("mcp_servers"):
-                raise SystemExit(f"answer model is not sandboxed: tools={ev.get('tools')} "
+                raise SystemExit(f"answer model {model} is not sandboxed: tools={ev.get('tools')} "
                                  f"mcp={[m.get('name') for m in ev.get('mcp_servers') or []]}")
             return
     raise SystemExit(f"could not verify answer-model sandbox (is Claude Code installed and logged in, "

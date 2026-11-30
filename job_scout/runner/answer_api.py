@@ -41,13 +41,13 @@ def _strict(schema):
     return schema
 
 
-def _api(prompt, system=None, schema=None):
+def _api(prompt, system=None, schema=None, model=None):
     output_config = {"effort": EFFORT}
     if schema:
         output_config["format"] = {"type": "json_schema", "schema": _strict(schema)}
     kw = {"system": system} if system else {}
     resp = _client().beta.messages.create(
-        model=config.CLAUDE_MODEL, max_tokens=16000,
+        model=model or config.CLAUDE_MODEL, max_tokens=16000,
         betas=["server-side-fallback-2026-07-01"], fallbacks="default",
         output_config=output_config,
         messages=[{"role": "user", "content": prompt}], **kw)
@@ -58,9 +58,9 @@ def _api(prompt, system=None, schema=None):
     return "".join(b.text for b in resp.content if b.type == "text")
 
 
-def _cli(args, prompt, timeout):
+def _cli(args, prompt, timeout, model=None):
     with tempfile.TemporaryDirectory() as empty:
-        proc = subprocess.run([config.CLAUDE_BIN, "-p", *LOCKDOWN, "--model", config.CLAUDE_MODEL, *args],
+        proc = subprocess.run([config.CLAUDE_BIN, "-p", *LOCKDOWN, "--model", model or config.CLAUDE_MODEL, *args],
                               input=prompt, capture_output=True, text=True, cwd=empty, timeout=timeout,
                               env=config.child_env())
     if proc.returncode != 0:
@@ -68,19 +68,19 @@ def _cli(args, prompt, timeout):
     return proc.stdout
 
 
-def ask(prompt, timeout=600):
-    """The model's plain-text reply."""
+def ask(prompt, timeout=600, model=None):
+    """The model's plain-text reply (model: default config.CLAUDE_MODEL)."""
     if use_api():
-        return _api(prompt)
-    return _cli([], prompt, timeout)
+        return _api(prompt, model=model)
+    return _cli([], prompt, timeout, model)
 
 
-def ask_structured(system, prompt, schema, timeout=600):
-    """A dict matching `schema`."""
+def ask_structured(system, prompt, schema, timeout=600, model=None):
+    """A dict matching `schema` (model: default config.CLAUDE_MODEL)."""
     if use_api():
-        return json.loads(_api(prompt, system=system, schema=schema))
+        return json.loads(_api(prompt, system=system, schema=schema, model=model))
     out = json.loads(_cli(["--output-format", "json", "--system-prompt", system,
-                           "--json-schema", json.dumps(schema)], prompt, timeout))
+                           "--json-schema", json.dumps(schema)], prompt, timeout, model))
     if out.get("is_error") or not out.get("structured_output"):
         raise RuntimeError(f"claude CLI returned no structured output: {str(out.get('result'))[:500]}")
     return out["structured_output"]

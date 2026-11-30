@@ -209,7 +209,8 @@ Jobs on sites without a form adapter are listed in `data/needs_you.md`.
 | Variable | Default | Meaning |
 |---|---|---|
 | `ANTHROPIC_API_KEY` | — | Use the Anthropic API (otherwise the `claude` CLI) |
-| `RUNNER_CLAUDE_MODEL` | `claude-opus-5-5` | Model for screening and answers |
+| `RUNNER_CLAUDE_MODEL` | `claude-opus-5-5` | Model for answers, essays and cover letters |
+| `RUNNER_SCREEN_MODEL` | `claude-sonnet-5-5` | Model for eligibility screening (one call per posting) |
 | `RUNNER_EFFORT` | `medium` | API effort level |
 | `JOB_DAILY_CAP` | `10` | Max submissions per day |
 | `RUNNER_MIN_PAY` | `120000` | Skip postings whose stated pay tops out at or below this |
@@ -217,6 +218,8 @@ Jobs on sites without a form adapter are listed in `data/needs_you.md`.
 | `RUNNER_MIN_SCORE` | `40` | Minimum fit score to queue |
 | `RUNNER_DISCOVER_MAX` | `60` | Postings screened per pass |
 | `MANUAL_ONLY_SCREEN_MAX` | `15` | Manual-only postings fit-scored per pass (listed in `data/manual_only.md`, never applied to) |
+| `MAX_POSTING_AGE_DAYS` | `30` | Drop tracker/Jobright postings older than this (undated ones are kept) |
+| `MAX_POSTING_AGE_DAYS_BOARDS` | `60` | Same for your own Greenhouse/Ashby/Lever boards |
 | `RUNNER_AUTO_APPROVE_DISCOVERED` | `0` | `1` = approve what passes screening automatically |
 | `RUNNER_HEADLESS` | `1` | `0` shows the browser |
 | `GMAIL_ADDRESS` / `GMAIL_APP_PASSWORD` | — | Gmail via App Password (see above) |

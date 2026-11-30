@@ -18,10 +18,12 @@ writing output, so repeat runs only surface genuinely new listings.
 Stdlib only. Failures per-source are tolerated and reported, never fatal.
 """
 import json
+import os
 import re
 import sys
 import urllib.request
-from datetime import date
+from collections import Counter
+from datetime import date, datetime, timedelta, timezone
 
 import ats_hosts
 import manual_only
@@ -38,6 +40,13 @@ EXCLUDE = re.compile(CFG["title_exclude_regex"])
 US_LOC = re.compile(CFG["us_location_regex"])
 EXCLUDED_COMPANIES = CFG.get("excluded_companies", [])
 MANUAL_ONLY = CFG.get("manual_only_companies", [])
+# posting age limits (days): your hand-picked boards keep long-running
+# postings longer than the community trackers / Jobright do
+MAX_AGE_BOARDS = int(os.environ.get("MAX_POSTING_AGE_DAYS_BOARDS", "60"))
+MAX_AGE = int(os.environ.get("MAX_POSTING_AGE_DAYS", "30"))
+# (reason, company) for every otherwise-kept job a filter below dropped;
+# main() slices it per source for the report
+DROPPED = []
 
 
 def get(url, timeout=20):
@@ -74,6 +83,89 @@ def sponsorship_from_text(*texts):
     return "no" if any(NO_SPONSOR_EMOJI in (t or "") for t in texts) else "unknown"
 
 
+US_FLAG = "\U0001F1FA\U0001F1F8"  # 🇺🇸
+# A U.S. citizen is always a "U.S. person", so a profile that says it is NOT
+# one (work_auth.us_person_itar = "No") can't take citizenship-only jobs:
+# those rows are dropped. Otherwise (yes / not set) they're kept and flagged.
+NOT_US_PERSON = str(paths.profile().get("work_auth", {}).get("us_person_itar", "")).strip().lower() == "no"
+
+
+def us_flag_means_citizenship(page):
+    """True when the page's own legend says 🇺🇸 = requires U.S. citizenship
+    (SimplifyJobs, vanshb03: "🇺🇸 - Requires U.S. Citizenship"). Checked per
+    fetch, so a tracker that changes or drops its legend can't make us drop
+    rows on a guess: unexplained 🇺🇸 rows are flagged, not dropped."""
+    for line in page.splitlines():
+        t = line.strip()
+        if US_FLAG in t and not t.startswith(("|", "<td", "<tr")) and re.search(r"citizen", t, re.I):
+            return True
+    return False
+
+
+def citizenship_check(row_text, company, flags, legend_says_citizen):
+    """The row's red flags, or None to drop it. 🇺🇸 rows on a page whose
+    legend says "requires U.S. citizenship" get "us_citizen_only" and are
+    dropped when your profile says you're not a U.S. person; 🇺🇸 on a page
+    that doesn't explain it gets "us_flag_unclear" and is kept."""
+    if US_FLAG not in (row_text or ""):
+        return flags
+    if not legend_says_citizen:
+        return flags + ["us_flag_unclear"]
+    if NOT_US_PERSON:
+        DROPPED.append(("us_citizen_only", company))
+        return None
+    return flags + ["us_citizen_only"]
+
+
+def iso_day(s):
+    """'2026-11-19T12:12:24-05:00' / '2026-11-30 05:55:57' -> '2026-11-19'."""
+    m = re.match(r"(\d{4}-\d{2}-\d{2})", s or "")
+    return m.group(1) if m else ""
+
+
+def epoch_ms_day(ms):
+    try:
+        return datetime.fromtimestamp(int(ms) / 1000, tz=timezone.utc).date().isoformat()
+    except (TypeError, ValueError, OverflowError, OSError):
+        return ""
+
+
+MONTHS = {m: i for i, m in enumerate(
+    ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
+
+
+def tracker_day(cell, today=None):
+    """A tracker's age/date cell -> ISO day, or "" if it isn't one.
+      "5d" / "3w" / "2h" -> that long ago.  "1mo": SimplifyJobs shows days only
+      up to 29, so "Nmo" is past 30*N days — counted as 30*N + 1.
+      "Nov 26" (vanshb03, no year) -> this year, or last year if that's ahead."""
+    today = today or date.today()
+    c = re.sub(r"<[^>]+>", "", cell or "").strip().lower()
+    m = re.fullmatch(r"(\d+)\s*(h|d|w|mo)", c)
+    if m:
+        n, unit = int(m.group(1)), m.group(2)
+        days = {"h": 0, "d": n, "w": 7 * n, "mo": 30 * n + 1}[unit]
+        return (today - timedelta(days=days)).isoformat()
+    m = re.fullmatch(r"([a-z]{3})[a-z]*\.?\s+(\d{1,2})", c)
+    if m and m.group(1) in MONTHS:
+        try:
+            d = date(today.year, MONTHS[m.group(1)], int(m.group(2)))
+        except ValueError:
+            return ""
+        return (d.replace(year=d.year - 1) if d > today else d).isoformat()
+    return ""
+
+
+def too_old(posted, limit, company, today=None):
+    """True (and counted) when `posted` is more than `limit` days ago. No date: keep."""
+    if not posted:
+        return False
+    if ((today or date.today()) - date.fromisoformat(posted)).days > limit:
+        DROPPED.append(("too_old", company))
+        return True
+    return False
+
+
 def red_flags_for(h1b_sponsorship):
     """Deterministic red flags derivable at fetch time. The scoring agent
     appends to this list (e.g. "requires_phd") — never removes from it, and
@@ -95,7 +187,10 @@ def fetch_greenhouse(token):
     out = []
     for j in data.get("jobs", []):
         loc = (j.get("location") or {}).get("name", "")
-        if keep(j.get("title", ""), loc, company_name(token)):
+        # first_published = when it went up; updated_at is bumped for whole
+        # boards at once, so it's only the fallback
+        posted = iso_day(j.get("first_published") or j.get("updated_at"))
+        if keep(j.get("title", ""), loc, company_name(token)) and not too_old(posted, MAX_AGE_BOARDS, company_name(token)):
             url = j.get("absolute_url", "")
             if ats_hosts.ats_for(url) != "greenhouse" and j.get("id"):
                 # absolute_url is the company's own careers site (no form the
@@ -103,7 +198,7 @@ def fetch_greenhouse(token):
                 # the Greenhouse adapter opens its embed form if it redirects
                 url = f"https://job-boards.greenhouse.io/{token}/jobs/{j['id']}"
             out.append({"source": f"greenhouse/{token}", "company": company_name(token),
-                        "title": j["title"], "location": loc,
+                        "title": j["title"], "location": loc, "posted": posted,
                         "url": url, "h1b_sponsorship": "unknown",
                         "red_flags": red_flags_for("unknown")})
     return out
@@ -121,9 +216,10 @@ def fetch_ashby(org):
                                     addr.get("addressCountry", "")) if p)
         if j.get("isRemote"):
             loc = f"Remote — {loc}" if loc else "Remote"
-        if keep(j.get("title", ""), loc, company_name(org)):
+        posted = iso_day(j.get("publishedAt"))
+        if keep(j.get("title", ""), loc, company_name(org)) and not too_old(posted, MAX_AGE_BOARDS, company_name(org)):
             out.append({"source": f"ashby/{org}", "company": company_name(org),
-                        "title": j["title"], "location": loc,
+                        "title": j["title"], "location": loc, "posted": posted,
                         "url": j.get("jobUrl", ""), "h1b_sponsorship": "unknown",
                         "red_flags": red_flags_for("unknown")})
     return out
@@ -134,9 +230,10 @@ def fetch_lever(org):
     out = []
     for j in data:
         loc = (j.get("categories") or {}).get("location", "")
-        if keep(j.get("text", ""), loc, company_name(org)):
+        posted = epoch_ms_day(j.get("createdAt"))
+        if keep(j.get("text", ""), loc, company_name(org)) and not too_old(posted, MAX_AGE_BOARDS, company_name(org)):
             out.append({"source": f"lever/{org}", "company": company_name(org),
-                        "title": j["text"], "location": loc,
+                        "title": j["text"], "location": loc, "posted": posted,
                         "url": j.get("hostedUrl", ""), "h1b_sponsorship": "unknown",
                         "red_flags": red_flags_for("unknown")})
     return out
@@ -194,10 +291,13 @@ def fetch_jobright(url):
         company, title = c.get("companyName", ""), j.get("jobTitle", "")
         if (j.get("minYearsOfExperience") or 0) > MAX_YEARS or not keep(title, j.get("jobLocation", ""), company):
             continue
+        posted = iso_day(j.get("publishTime"))
+        if too_old(posted, MAX_AGE, company):  # before the board lookups below
+            continue
         ats = resolve_on_board(company, title)
         if ats:
             out.append({"source": "jobright", "company": company, "title": title,
-                        "location": j.get("jobLocation", ""), "url": ats,
+                        "location": j.get("jobLocation", ""), "url": ats, "posted": posted,
                         "h1b_sponsorship": "unknown", "red_flags": red_flags_for("unknown")})
     return out
 
@@ -244,8 +344,11 @@ def fetch_jobright_recs(pages=10):
                     or (j.get("minYearsOfExperience") or 0) > MAX_YEARS
                     or not keep(title, j.get("jobLocation", ""), company)):
                 continue
+            posted = iso_day(j.get("publishTime"))
+            if too_old(posted, MAX_AGE, company):
+                continue
             out.append({"source": "jobright_recs", "company": company, "title": title,
-                        "location": j.get("jobLocation", ""), "url": url,
+                        "location": j.get("jobLocation", ""), "url": url, "posted": posted,
                         "h1b_sponsorship": "unknown", "red_flags": red_flags_for("unknown")})
     return out
 
@@ -273,11 +376,18 @@ def fetch_tracker(url):
     """Parse markdown pipe tables: | company | role | location | ... | link |
     Link may be a markdown [text](url) or an HTML <a href="url"> (vanshb03-style)."""
     out = []
-    for line in get(url).splitlines():
+    page = get(url)
+    citizen = us_flag_means_citizenship(page)
+    date_col = None
+    for line in page.splitlines():
         if not line.startswith("|") or line.count("|") < 4:
             continue
         cells = [c.strip() for c in line.strip("|").split("|")]
-        if len(cells) < 3 or cells[0].lower() in ("company", ":-", "---", ""):
+        if cells and cells[0].lower() == "company":  # header: find this table's age/date column
+            names = [clean_cell(c).lower() for c in cells]
+            date_col = next((i for i, n in enumerate(names) if n in ("age", "date posted", "date", "posted")), None)
+            continue
+        if len(cells) < 3 or cells[0].lower() in (":-", "---", ""):
             continue
         company = clean_cell(cells[0])
         title_cell, loc = cells[1], cells[2]
@@ -290,17 +400,22 @@ def fetch_tracker(url):
         link = max(links)[1] if links else ""
         title = clean_cell(title_cell)
         loc = strip_tags(loc)
-        if company and title and keep(title, loc, company):
-            # 🛂 may sit in its own column rather than the title cell — scan the row
+        posted = tracker_day(cells[date_col]) if date_col is not None and date_col < len(cells) else ""
+        if company and title and keep(title, loc, company) and not too_old(posted, MAX_AGE, company):
+            # 🛂 / 🇺🇸 may sit in their own column rather than the title cell — scan the row
             h1b = sponsorship_from_text(line)
+            flags = citizenship_check(line, company, red_flags_for(h1b), citizen)
+            if flags is None:
+                continue
             out.append({"source": "tracker", "company": company, "title": title,
-                        "location": loc, "url": link,
-                        "h1b_sponsorship": h1b, "red_flags": red_flags_for(h1b)})
+                        "location": loc, "url": link, "posted": posted,
+                        "h1b_sponsorship": h1b, "red_flags": flags})
     return out
 
 
 ROW = re.compile(r"<tr>(.*?)</tr>", re.DOTALL)
 CELL = re.compile(r"<td>(.*?)</td>", re.DOTALL)
+HEAD = re.compile(r"<th[^>]*>(.*?)</th>", re.DOTALL)
 
 
 def fetch_html_table(url):
@@ -311,8 +426,13 @@ def fetch_html_table(url):
     A 🔒 in the application cell means the listing is closed — skip it."""
     out = []
     html = get(url)
-    last_company = ""
+    citizen = us_flag_means_citizenship(html)
+    last_company, date_col = "", None
     for row in ROW.findall(html):
+        heads = [strip_tags(h).lower() for h in HEAD.findall(row)]
+        if heads:  # header row: find this table's age/date column
+            date_col = next((i for i, n in enumerate(heads) if n in ("age", "date posted", "date", "posted")), None)
+            continue
         cells = CELL.findall(row)
         if len(cells) < 4:
             continue
@@ -327,68 +447,66 @@ def fetch_html_table(url):
         loc = strip_tags(re.sub(r"(?i)<\s*/?\s*br\s*/?\s*>", ", ", cells[2]))
         m = HTML_LINK.search(cells[3])
         link = m.group(1) if m else ""
-        if company and title and link and keep(title, loc, company):
-            # 🛂 may sit in its own column rather than the title cell — scan the row
+        posted = tracker_day(cells[date_col]) if date_col is not None and date_col < len(cells) else ""
+        if company and title and link and keep(title, loc, company) and not too_old(posted, MAX_AGE, company):
+            # 🛂 / 🇺🇸 may sit in their own column rather than the title cell — scan the row
             h1b = sponsorship_from_text(row)
+            flags = citizenship_check(row, company, red_flags_for(h1b), citizen)
+            if flags is None:
+                continue
             out.append({"source": "html_table", "company": company, "title": title,
-                        "location": loc, "url": link,
-                        "h1b_sponsorship": h1b, "red_flags": red_flags_for(h1b)})
+                        "location": loc, "url": link, "posted": posted,
+                        "h1b_sponsorship": h1b, "red_flags": flags})
     return out
+
+
+def _drop_note(dropped):
+    c = Counter(r for r, _ in dropped)
+    parts = [f"-{c['us_citizen_only']} \U0001F1FA\U0001F1F8" if c["us_citizen_only"] else "",
+             f"-{c['too_old']} older than limit" if c["too_old"] else ""]
+    parts = [x for x in parts if x]
+    return f" ({', '.join(parts)})" if parts else ""
 
 
 def main():
     results, report = [], []
-    for tok in CFG.get("greenhouse_boards", []):
-        try:
-            got = fetch_greenhouse(tok)
-            results += got
-            report.append(f"greenhouse/{tok}: {len(got)}")
-        except Exception as e:
-            # include the API URL so a blocked-egress run can WebFetch it instead
-            report.append(f"greenhouse/{tok}: FAILED ({e}) [{GREENHOUSE_URL.format(tok)}]")
-    for org in CFG.get("ashby_orgs", []):
-        try:
-            got = fetch_ashby(org)
-            results += got
-            report.append(f"ashby/{org}: {len(got)}")
-        except Exception as e:
-            report.append(f"ashby/{org}: FAILED ({e}) [{ASHBY_URL.format(org)}]")
-    for org in CFG.get("lever_orgs", []):
-        try:
-            got = fetch_lever(org)
-            results += got
-            report.append(f"lever/{org}: {len(got)}")
-        except Exception as e:
-            report.append(f"lever/{org}: FAILED ({e}) [{LEVER_URL.format(org)}]")
-    for url in CFG.get("tracker_pages", []):
-        try:
-            got = fetch_tracker(url)
-            results += got
-            report.append(f"tracker {url.split('/')[-3]}: {len(got)}")
-        except Exception as e:
-            report.append(f"tracker {url}: FAILED ({e})")
-    for url in CFG.get("html_table_pages", []):
-        try:
-            got = fetch_html_table(url)
-            results += got
-            report.append(f"html_table {url.split('/')[-3]}: {len(got)}")
-        except Exception as e:
-            report.append(f"html_table {url}: FAILED ({e})")
+    DROPPED.clear()
 
+    def run(label, fn, arg, hint=""):
+        """One source: its kept count, and what the 🇺🇸 / age filters dropped."""
+        nonlocal results
+        before = len(DROPPED)
+        try:
+            got = fn(arg)
+        except Exception as e:  # noqa: BLE001 — one source failing never stops the rest
+            report.append(f"{label}: FAILED ({e}){hint}")
+            return
+        results += got
+        report.append(f"{label}: {len(got)}{_drop_note(DROPPED[before:])}")
+
+    # include the API URL so a blocked-egress run can WebFetch it instead
+    for tok in CFG.get("greenhouse_boards", []):
+        run(f"greenhouse/{tok}", fetch_greenhouse, tok, f" [{GREENHOUSE_URL.format(tok)}]")
+    for org in CFG.get("ashby_orgs", []):
+        run(f"ashby/{org}", fetch_ashby, org, f" [{ASHBY_URL.format(org)}]")
+    for org in CFG.get("lever_orgs", []):
+        run(f"lever/{org}", fetch_lever, org, f" [{LEVER_URL.format(org)}]")
+    for url in CFG.get("tracker_pages", []):
+        run(f"tracker {url.split('/')[-3]}", fetch_tracker, url)
+    for url in CFG.get("html_table_pages", []):
+        run(f"html_table {url.split('/')[-3]}", fetch_html_table, url)
     if JOBRIGHT_SESSION.exists():
-        try:
-            got = fetch_jobright_recs()
-            results += got
-            report.append(f"jobright recommendations (your account): {len(got)}")
-        except Exception as e:
-            report.append(f"jobright recommendations: FAILED ({e})")
+        run("jobright recommendations (your account)", lambda _: fetch_jobright_recs(), None)
     for url in CFG.get("jobright_public_pages", []):
-        try:
-            got = fetch_jobright(url)
-            results += got
-            report.append(f"jobright {url.rsplit('/', 1)[-1]}: {len(got)}")
-        except Exception as e:
-            report.append(f"jobright {url}: FAILED ({e})")
+        run(f"jobright {url.rsplit('/', 1)[-1]}", fetch_jobright, url)
+
+    by_reason = Counter(r for r, _ in DROPPED)
+    report.append(f"filters: dropped {by_reason['us_citizen_only']} requiring U.S. citizenship (\U0001F1FA\U0001F1F8), "
+                  f"{by_reason['too_old']} older than {MAX_AGE_BOARDS}d (your boards) / {MAX_AGE}d (trackers, Jobright); "
+                  "age-dropped jobs are not marked seen, so a repost can come back")
+    citizen = Counter(c for r, c in DROPPED if r == "us_citizen_only")
+    if citizen:
+        report.append("\U0001F1FA\U0001F1F8 drops by company: " + ", ".join(f"{c} ({n})" for c, n in citizen.most_common()))
 
     # dedupe by url (or company+title when url missing)
     seen_keys, deduped = set(), []

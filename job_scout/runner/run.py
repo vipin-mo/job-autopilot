@@ -20,6 +20,7 @@ from playwright.sync_api import sync_playwright
 
 from . import adapters, answerer, banned_claims, config, form, gmail, workday
 import ats_hosts  # noqa: E402 — on sys.path via config
+import needs_you  # noqa: E402
 
 NEEDS_SPONSOR = str(config.paths.profile()["work_auth"].get("needs_sponsorship", "No")).lower() == "yes"
 
@@ -39,7 +40,7 @@ def move_old_session():
             OLD_SESSION.unlink()
         else:
             OLD_SESSION.replace(SESSION)
-NEEDS_YOU = config.paths.DATA_DIR / "needs_you.md"
+NEEDS_YOU = needs_you.FILE
 
 
 def sh(args):
@@ -384,10 +385,11 @@ def main():
 
     if manual:
         lines = [f"- [ ] **{j['company']}** — {j['title']} [{j['ats']}]\n      {j['url']}" for j in manual]
-        NEEDS_YOU.write_text(f"# Needs you ({dt.date.today()})\n\nApproved jobs on ATSs the runner "
-                             "can't do yet. Apply by hand, then "
-                             "`python3 job_scout/auto_apply.py record URL --status submitted --note ...`.\n\n"
-                             + "\n".join(lines) + "\n")
+        needs_you.write_section(
+            "unsupported-ats", "Approved jobs on ATSs the runner can't do yet",
+            "Apply by hand, then "
+            "`python3 job_scout/auto_apply.py record URL --status submitted --note ...`.\n\n"
+            + "\n".join(lines), NEEDS_YOU)
         print(f"wrote {NEEDS_YOU} ({len(manual)} job(s))")
 
 
