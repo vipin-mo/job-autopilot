@@ -14,7 +14,8 @@ Per employer:
   uscis_initial_by_fy  {FY: {approved, denied}} from "New Employment" petitions
                        (new hires, including change of status from F-1)
   last_seen       latest LCA decision date
-DOL name variants that share a FEIN are one employer. USCIS rows join an
+An LCA (CASE_NUMBER) found in several quarterly files counts once, with
+the status from the newest file. DOL name variants that share a FEIN are one employer. USCIS rows join an
 employer by name (USCIS publishes only the last 4 FEIN digits, used to pick
 between same-named employers). Aliases are NOT applied here: lookup.py
 applies profile/company_aliases.json at read time, so editing it needs no rebuild.
@@ -41,7 +42,7 @@ RAW = DATA_DIR / "sponsor_raw"
 OUT = DATA_DIR / "sponsors.json"
 
 DOL_REQUIRED = ("CASE_STATUS", "VISA_CLASS", "DECISION_DATE", "EMPLOYER_NAME", "EMPLOYER_FEIN", "SOC_CODE")
-DOL_OPTIONAL = ("TRADE_NAME_DBA", "PW_WAGE_LEVEL")
+DOL_OPTIONAL = ("TRADE_NAME_DBA", "PW_WAGE_LEVEL", "CASE_NUMBER")
 USCIS_COLS = {"fy": "Fiscal Year", "name": "Employer (Petitioner) Name", "tax": "Tax ID",
               "approved": "New Employment Approval", "denied": "New Employment Denial"}
 MAX_NAMES, MAX_FEINS, MAX_FAIL_SAMPLES = 15, 10, 20
@@ -121,7 +122,7 @@ def _show_sample(source, header, samples, keep):
         print(f"   sample {i}: " + json.dumps({k: s.get(k, "") for k in keep}, ensure_ascii=False))
 
 
-def read_dol(path, groups, fails, stats, limit=None, show=3):
+def read_dol(path, groups, fails, stats, limit=None, show=3, seen_cases=None):
     rows = xlsx.iter_rows(path, columns=set(DOL_REQUIRED + DOL_OPTIONAL))
     header = next(rows)
     missing = [c for c in DOL_REQUIRED if c not in header]
@@ -140,6 +141,12 @@ def read_dol(path, groups, fails, stats, limit=None, show=3):
             st["blank"] += 1  # formatted but empty rows below the data
             continue
         st["rows"] += 1
+        case = (r.get("CASE_NUMBER") or "").strip()
+        if case and seen_cases is not None:
+            if case in seen_cases:  # same LCA in an earlier-read (newer) file
+                st["duplicate_case"] += 1
+                continue
+            seen_cases.add(case)
         if n % 200000 == 0:
             print(f"   {src}: {n:,} rows ({time.time() - t0:.0f}s)", flush=True)
         if (r.get("VISA_CLASS") or "").strip().upper() != "H-1B":
@@ -266,9 +273,11 @@ def read_uscis(path, db, fails, stats, uscis_only, show=3):
 
 
 def build(dol_files, uscis_files, limit=None):
-    groups, fails, stats = {}, Failures(), {}
-    for p in dol_files:
-        read_dol(p, groups, fails, stats, limit=limit)
+    groups, fails, stats, seen_cases = {}, Failures(), {}, set()
+    # newest file first: a case listed in two quarters (its status changed)
+    # is counted once, with its latest status
+    for p in sorted(dol_files, key=lambda x: x.name, reverse=True):
+        read_dol(p, groups, fails, stats, limit=limit, seen_cases=seen_cases)
     db, uscis_only = merge_by_name(groups), set()
     for p in uscis_files:
         read_uscis(p, db, fails, stats, uscis_only)

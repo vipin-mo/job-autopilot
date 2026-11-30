@@ -123,6 +123,18 @@ def test_builder_joins_uscis_and_reports_failures(built):
     assert db["_meta"]["rows"]["lca.xlsx"]["blank"] == 1
 
 
+def test_builder_counts_a_case_once_across_quarters_with_newest_status(tmp_path):
+    old = ["I-1", "Certified", 46200, "H-1B", "15-1252.00", "Globex, Inc.", "", "11-1111111", "I"]
+    new = ["I-1", "Certified - Withdrawn", 46295, "H-1B", "15-1252.00", "Globex, Inc.", "", "11-1111111", "I"]
+    other = ["I-2", "Certified", 46200, "H-1B", "15-1252.00", "Globex, Inc.", "", "11-1111111", "I"]
+    make_xlsx(tmp_path / "LCA_FY2026_Q1.xlsx", [DOL_HEADER, old, other])
+    make_xlsx(tmp_path / "LCA_FY2026_Q2.xlsx", [DOL_HEADER, new])
+    db, _ = build_db.build([tmp_path / "LCA_FY2026_Q1.xlsx", tmp_path / "LCA_FY2026_Q2.xlsx"], [])
+    g = db["globex"]
+    assert (g["lca_total"], g["lca_withdrawn"], g["lca_tech"]) == (1, 1, 1)
+    assert db["_meta"]["rows"]["LCA_FY2026_Q1.xlsx"]["duplicate_case"] == 1
+
+
 def test_builder_fails_loudly_on_missing_columns(tmp_path):
     make_xlsx(tmp_path / "bad.xlsx", [["CASE_STATUS", "EMPLOYER_NAME"], ["Certified", "Globex"]])
     with pytest.raises(SystemExit, match="missing required column"):
