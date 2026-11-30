@@ -10,7 +10,7 @@ approval.
   review [--write]                 numbered list of undecided queue jobs
                                    (--write also saves jobs/approval_list.md)
   approve 1 3 5-8 | --top N [--include-flagged] | --url URL ...
-  skip    2 4 | --url URL ...      hide from future reviews, never apply
+  skip    2 4 | --url URL ... [--note WHY]   hide from future reviews, never apply
   status                           approved/pending, today's submits, blocked
   next [--cap N]                   JSON work list for the browser agent
   record URL --status S --note T   S: submitted | unverified | blocked | failed
@@ -192,7 +192,8 @@ def decide(args, decision):
             continue
         seen.add(nu)
         approvals[nu] = {"decision": decision, "date": now(), "url": j["url"],
-                         "company": j["company"], "title": j["title"]}
+                         "company": j["company"], "title": j["title"],
+                         **({"note": args.note} if getattr(args, "note", None) else {})}
         print(f"{decision}: {describe(j)}")
     save(APPROVALS, approvals)
 
@@ -475,6 +476,8 @@ def main():
         if name == "approve":
             s.add_argument("--top", type=int)
             s.add_argument("--include-flagged", action="store_true")
+        else:
+            s.add_argument("--note", help="why (saved in approvals.json)")
         s.set_defaults(fn=lambda a, d=decision: decide(a, d))
     sub.add_parser("status").set_defaults(fn=cmd_status)
     n = sub.add_parser("next"); n.add_argument("--cap", type=int); n.set_defaults(fn=cmd_next)

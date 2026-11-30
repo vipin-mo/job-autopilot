@@ -646,10 +646,16 @@ def open_apply(page, url):
     return None
 
 
-def apply(page, job, dry, record, shot, inflight, dump=lambda tag, data: None):
+def apply(page, job, dry, record, shot, inflight, dump=lambda tag, data: None, recheck=lambda: None):
+    """recheck(): run.skip_before_form, the manual-only / defense / sponsor
+    checks redone right before the form opens; a non-None result (the job
+    was skipped and why recorded) is returned as is."""
     host = ats_hosts.hostname(job["url"])
     if ats_hosts.ats_for(job["url"]) != "workday":
         return record(job["url"], "blocked", f"not a Workday host: {host}", dry)
+    skipped = recheck()
+    if skipped:
+        return skipped
     if open_apply(page, job["url"]) == "closed":
         return record(job["url"], "blocked", "posting closed", dry)
     why = authenticate(page, job["url"], lambda: open_apply(page, job["url"]), shot, dry=dry)
