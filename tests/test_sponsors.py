@@ -113,7 +113,7 @@ def test_builder_counts_dol(built):
     assert g["fein_count"] == 1
     assert g["top_titles"] == [["Software Engineer", 2], ["Analyst", 1]]   # case/space-blind
     assert g["top_cities"] == [["Springfield, IL", 2], ["Shelbyville, IL", 1]]
-    assert g["lca_tech_by_fy"] == {"2026": 2}         # 2026-06-26 and 2026-09-30 are FY2026
+    assert g["lca_tech_by_fy"] == {"2026": 2}         # 2026-06-27 and 2026-09-30 are FY2026
     assert db["_meta"]["lca_quarters"] == {"2026": [3, 4]}
     assert db["_meta"]["wage_level_rows"] > 0
     i = db["initech"]
@@ -143,6 +143,36 @@ def test_builder_counts_a_case_once_across_quarters_with_newest_status(tmp_path)
     g = db["globex"]
     assert (g["lca_total"], g["lca_withdrawn"], g["lca_tech"]) == (1, 1, 1)
     assert db["_meta"]["rows"]["LCA_FY2026_Q1.xlsx"]["duplicate_case"] == 1
+
+
+def test_uscis_tax_id_never_joins_different_names(tmp_path):
+    """USCIS "Tax ID" is only the FEIN's last 4 digits: it only picks between
+    records whose NAME already matches, never joins two names by itself."""
+    rows = [["C-1", "Certified", 46295, "H-1B", "15-1252.00", "Globex, Inc.", "", "11-1111234", "II"],
+            ["C-2", "Certified", 46295, "H-1B", "15-1252.00", "Initech LLC", "", "22-2221234", "II"]]
+    make_xlsx(tmp_path / "lca.xlsx", [DOL_HEADER] + rows)
+    write_uscis(tmp_path / "u.csv", [
+        [1, 2026, "VANDELAY INDUSTRIES", "1234", "54", 7, 0, 0],   # same last 4 as both, no name match
+        [2, 2026, "INITECH LLC", "1234", "54", 2, 0, 0],
+        [3, 2026, "PIED PIPER INC", "5555", "54", 3, 0, 0],        # two USCIS-only employers, same last 4
+        [4, 2026, "HOOLI LLC", "5555", "54", 4, 0, 0],
+    ])
+    db, _ = build_db.build([tmp_path / "lca.xlsx"], [tmp_path / "u.csv"])
+    approved = {k: v["uscis_initial_by_fy"].get("2026", {}).get("approved", 0)
+                for k, v in db.items() if k != "_meta"}
+    assert approved == {"globex": 0, "initech": 2, "vandelay industries": 7, "pied piper": 3, "hooli": 4}
+    assert db["vandelay industries"]["lca_total"] == 0 and db["vandelay industries"]["names"] == ["VANDELAY INDUSTRIES"]
+
+
+def test_uscis_tax_id_breaks_a_tie_between_same_name_records(tmp_path):
+    # two DOL employers whose names normalize the same but sit on different FEINs
+    rows = [["T-1", "Certified", 46295, "H-1B", "15-1252.00", "Globex, Inc.", "", "11-1111234", "II"],
+            ["T-2", "Certified", 46295, "H-1B", "15-1252.00", "Globex Holdings", "Globex", "33-3335678", "II"]]
+    make_xlsx(tmp_path / "lca.xlsx", [DOL_HEADER] + rows)
+    write_uscis(tmp_path / "u.csv", [[1, 2026, "GLOBEX", "5678", "54", 6, 0, 0]])
+    db, _ = build_db.build([tmp_path / "lca.xlsx"], [tmp_path / "u.csv"])
+    assert db["globex holdings"]["uscis_initial_by_fy"]["2026"]["approved"] == 6
+    assert "2026" not in db["globex"]["uscis_initial_by_fy"]
 
 
 def test_builder_orders_files_by_data_period_not_name(tmp_path, capsys):
