@@ -1,6 +1,7 @@
 {
  "_comment": "Your canonical form answers. Copy profile.example/ to profile/ and edit. Every value here is typed into real applications - only put true facts.",
  "resume_pdf": "resume.pdf",
+ "years_experience": 3,
  "identity": {
   "first": "Alex", "last": "Doe", "preferred_name": "",
   "email": "alex.doe@example.com", "phone": "(555) 010-0100", "phone_type": "Mobile",

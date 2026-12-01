@@ -55,7 +55,7 @@ MAX_FAILED_ATTEMPTS = 2
 # Red flags that keep a job out of `approve --top N`; it can still be
 # approved explicitly by number or URL.
 GATING_FLAGS = {"requires_phd", "no_sponsorship", "requires_clearance", "us_citizen_only",
-                "no_h1b_history", "no_opt", "defense_maybe"}
+                "no_h1b_history", "no_opt", "defense_maybe", "exp_cap_exceeded"}
 # Statuses that stop the agent from touching a job again on its own.
 # "unverified" = submit was clicked but no confirmation seen: retrying could
 # file a duplicate application, so a human checks first.
