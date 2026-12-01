@@ -108,6 +108,29 @@ def ineligible_reason(job, posting_text):
     return gate(e)
 
 
+EXP_CAP_FLAG = "exp_cap_exceeded"
+
+
+def years_experience():
+    """profile.json "years_experience" (your professional experience), or None."""
+    v = config.paths.profile().get("years_experience")
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def experience_cap(e, years=None):
+    """The skip reason if the posting caps prior experience below yours
+    ("less than 12 months" when you have 3 years), quoting the posting, else
+    None. Adds the gating red flag exp_cap_exceeded to e."""
+    cap = e.get("max_experience_allowed_years")
+    years = years_experience() if years is None else years
+    if not isinstance(cap, (int, float)) or isinstance(cap, bool) or years is None or cap >= years:
+        return None
+    e["red_flags"] = sorted(set((e.get("red_flags") or []) + [EXP_CAP_FLAG]))
+    quote = (e.get("max_experience_quote") or "").strip()
+    return (f"posting allows at most {cap:g} year(s) of experience, you have {years:g}"
+            + (f': "{quote[:150]}"' if quote else ""))
+
+
 def gate(e):
     """Your rules over an eligibility() result: None = apply,
     "CLOSED" = posting gone, else the human-readable reason to skip."""
@@ -116,10 +139,12 @@ def gate(e):
     if not e.get("posting_available", True):
         return "CLOSED"
     pay = e["pay_max_annual_usd"]
+    cap_why = experience_cap(e)
     why = [r for ok, r in (
         (e["role_match"], "not a target role"),
         (e["location_ok"], "location outside your country"),
         (not e.get("exceeds_experience"), "requires more experience than your cap"),
+        (cap_why is None, cap_why),
         (not (NEEDS_SPONSOR and e["explicitly_no_sponsorship"]), "posting says no visa sponsorship"),
         (pay is None and config.ALLOW_UNKNOWN_PAY or pay is not None and pay > config.MIN_PAY,
          f"pay {'not stated' if pay is None else f'tops out at ${pay:,.0f}'} (need > ${config.MIN_PAY:,})"),

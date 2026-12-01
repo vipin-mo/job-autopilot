@@ -221,9 +221,11 @@ Evidence ends with `wage I=.. II=..` (DOL prevailing-wage levels) and
 counts as entry only if it says I, 1, Associate, New Grad, Junior or
 similar; "II" and titles with no level are unmarked.
 
-`h1b_declining` (info only) means the latest full DOL fiscal year has under
-half the tech LCAs of the year before, which had at least 10. The evidence
-then reads e.g. `FY25–FY26: USCIS init 6 (FY25=2 FY26=4), tech LCA 160 (FY25=120 FY26=40 ↓)`. Evidence also shows
+`h1b_declining` (info only) means a signal fell to under half
+(`SPONSOR_DECLINE_RATIO`) of the year before, which had at least 10: tech
+LCAs in the latest full DOL fiscal year, or USCIS initial approvals in the
+latest USCIS fiscal year. The evidence marks the signal that fell, e.g.
+`FY25–FY26: USCIS init 70 (FY25=66 FY26=4 ↓), tech LCA 244 (FY25=164 FY26=80 ↓)`. Evidence also shows
 entry-level (wage level I/II) tech LCAs. `discover --dry-run` lists
 matches below confidence 1.0, one-word common-English company names whose
 match isn't exact, and declining companies.
@@ -346,7 +348,7 @@ flags: `approve --top` skips them, but you can still approve by number.
 | `SPONSOR_POLICY` | `balanced` | `strict`: skip no-record and `deny` companies; `balanced`: skip `deny`, flag no-record ones `no_h1b_history`; `off`: info only |
 | `SPONSOR_STRONG_USCIS` / `SPONSOR_STRONG_LCA` | `5` / `10` | `strong` needs both, in the same latest-2-FY window: this many USCIS initial approvals and tech LCAs |
 | `SPONSOR_FUZZY_MIN` | `0.92` | Lowest name-similarity ratio a fuzzy company match accepts |
-| `SPONSOR_DECLINE_RATIO` | `0.5` | `h1b_declining` when the last full FY has fewer tech LCAs than this share of the FY before |
+| `SPONSOR_DECLINE_RATIO` | `0.5` | `h1b_declining` when the last FY's tech LCAs or USCIS initial approvals are below this share of the FY before |
 | `RUNNER_HEADLESS` | `1` | `0` shows the browser |
 | `GMAIL_ADDRESS` / `GMAIL_APP_PASSWORD` | — | Gmail via App Password (see above) |
 | `JOB_PROFILE_DIR` / `JOB_DATA_DIR` | `profile/` / `data/` | Move your profile or state elsewhere |

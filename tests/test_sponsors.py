@@ -113,7 +113,7 @@ def test_builder_counts_dol(built):
     assert g["fein_count"] == 1
     assert g["top_titles"] == [["Software Engineer", 2], ["Analyst", 1]]   # case/space-blind
     assert g["top_cities"] == [["Springfield, IL", 2], ["Shelbyville, IL", 1]]
-    assert g["lca_tech_by_fy"] == {"2026": 2}         # 2026-06-26 and 2026-09-30 are FY2026
+    assert g["lca_tech_by_fy"] == {"2026": 2}         # 2026-06-27 and 2026-09-30 are FY2026
     assert db["_meta"]["lca_quarters"] == {"2026": [3, 4]}
     assert db["_meta"]["wage_level_rows"] > 0
     i = db["initech"]
@@ -143,6 +143,36 @@ def test_builder_counts_a_case_once_across_quarters_with_newest_status(tmp_path)
     g = db["globex"]
     assert (g["lca_total"], g["lca_withdrawn"], g["lca_tech"]) == (1, 1, 1)
     assert db["_meta"]["rows"]["LCA_FY2026_Q1.xlsx"]["duplicate_case"] == 1
+
+
+def test_uscis_tax_id_never_joins_different_names(tmp_path):
+    """USCIS "Tax ID" is only the FEIN's last 4 digits: it only picks between
+    records whose NAME already matches, never joins two names by itself."""
+    rows = [["C-1", "Certified", 46295, "H-1B", "15-1252.00", "Globex, Inc.", "", "11-1111234", "II"],
+            ["C-2", "Certified", 46295, "H-1B", "15-1252.00", "Initech LLC", "", "22-2221234", "II"]]
+    make_xlsx(tmp_path / "lca.xlsx", [DOL_HEADER] + rows)
+    write_uscis(tmp_path / "u.csv", [
+        [1, 2026, "VANDELAY INDUSTRIES", "1234", "54", 7, 0, 0],   # same last 4 as both, no name match
+        [2, 2026, "INITECH LLC", "1234", "54", 2, 0, 0],
+        [3, 2026, "PIED PIPER INC", "5555", "54", 3, 0, 0],        # two USCIS-only employers, same last 4
+        [4, 2026, "HOOLI LLC", "5555", "54", 4, 0, 0],
+    ])
+    db, _ = build_db.build([tmp_path / "lca.xlsx"], [tmp_path / "u.csv"])
+    approved = {k: v["uscis_initial_by_fy"].get("2026", {}).get("approved", 0)
+                for k, v in db.items() if k != "_meta"}
+    assert approved == {"globex": 0, "initech": 2, "vandelay industries": 7, "pied piper": 3, "hooli": 4}
+    assert db["vandelay industries"]["lca_total"] == 0 and db["vandelay industries"]["names"] == ["VANDELAY INDUSTRIES"]
+
+
+def test_uscis_tax_id_breaks_a_tie_between_same_name_records(tmp_path):
+    # two DOL employers whose names normalize the same but sit on different FEINs
+    rows = [["T-1", "Certified", 46295, "H-1B", "15-1252.00", "Globex, Inc.", "", "11-1111234", "II"],
+            ["T-2", "Certified", 46295, "H-1B", "15-1252.00", "Globex Holdings", "Globex", "33-3335678", "II"]]
+    make_xlsx(tmp_path / "lca.xlsx", [DOL_HEADER] + rows)
+    write_uscis(tmp_path / "u.csv", [[1, 2026, "GLOBEX", "5678", "54", 6, 0, 0]])
+    db, _ = build_db.build([tmp_path / "lca.xlsx"], [tmp_path / "u.csv"])
+    assert db["globex holdings"]["uscis_initial_by_fy"]["2026"]["approved"] == 6
+    assert "2026" not in db["globex"]["uscis_initial_by_fy"]
 
 
 def test_builder_orders_files_by_data_period_not_name(tmp_path, capsys):
@@ -331,6 +361,34 @@ def test_strong_counts_both_signals_in_the_same_window():
     data["_meta"]["lca_quarters"]["2026"] = [1, 2, 3]   # FY2026 not fully loaded: its 8 don't count
     r = look(L.DB(data, aliases={}), "Both Now")
     assert r["tier"] == "some" and "tech LCA 4 (FY25=4; FY26 partial, not counted)" in r["evidence"]
+
+
+def u(fy25, fy26):
+    return {"2025": {"approved": fy25, "denied": 0}, "2026": {"approved": fy26, "denied": 0}}
+
+
+USCIS_TREND = {
+    "_meta": {"uscis_fys": [2026, 2025, 2024], "lca_quarters": {"2025": [1, 2, 3, 4], "2026": [1, 2, 3, 4]}},
+    "dropping": dict(rec(["Dropping Inc"], tech=60), lca_tech_by_fy={"2025": 30, "2026": 30},
+                     uscis_initial_by_fy=u(66, 4)),
+    "both down": dict(rec(["Both Down Inc"], tech=200), lca_tech_by_fy={"2025": 150, "2026": 50},
+                      uscis_initial_by_fy=u(40, 10)),
+    "few": dict(rec(["Few Inc"], tech=20), lca_tech_by_fy={"2025": 10, "2026": 10}, uscis_initial_by_fy=u(9, 1)),
+    "halved": dict(rec(["Halved Inc"], tech=20), lca_tech_by_fy={"2025": 10, "2026": 10},
+                   uscis_initial_by_fy=u(20, 10)),
+}
+
+
+def test_declining_on_uscis_approvals_shows_which_signal():
+    db = L.DB(json.loads(json.dumps(USCIS_TREND)), aliases={})
+    r = look(db, "Dropping")
+    assert r["flags"] == ["h1b_declining"] and r["decline"] == ["uscis"]
+    assert r["evidence"].startswith("FY25–FY26: USCIS init 70 (FY25=66 FY26=4 ↓), tech LCA 60 (FY25=30 FY26=30)")
+    r = look(db, "Both Down")
+    assert r["decline"] == ["uscis", "lca"]
+    assert "USCIS init 50 (FY25=40 FY26=10 ↓), tech LCA 200 (FY25=150 FY26=50 ↓)" in r["evidence"]
+    assert look(db, "Few")["flags"] == []          # FY25 under 10
+    assert look(db, "Halved")["flags"] == []       # exactly 50%: not below
 
 
 def test_trend_needs_two_full_fiscal_years():
