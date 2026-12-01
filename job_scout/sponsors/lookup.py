@@ -29,9 +29,11 @@ filings at all shows "empty" 0.0.
   deny       profile/sponsor_overrides.json "deny" (and "allow" forces strong)
 SPONSOR_POLICY: strict (skip not_found and deny) | balanced (skip deny, flag
 not_found as no_h1b_history) | off (info only).
-Trend flag h1b_declining (info only): the latest full DOL fiscal year has
-under SPONSOR_DECLINE_RATIO (0.5) of the tech LCAs of the one before, which
-had at least 10.
+Trend flag h1b_declining (info only), on either signal: tech LCAs in the
+latest full DOL fiscal year, or USCIS initial approvals in the latest USCIS
+fiscal year, are under SPONSOR_DECLINE_RATIO (0.5) of the year before, which
+had at least 10. The evidence puts ↓ on the signal that fell
+("USCIS init 70 (FY25=66 FY26=4 ↓)").
 
 Stdlib only.
 """
@@ -272,12 +274,26 @@ def _sum(db, keys):
     return tot
 
 
-def declining(db, tot):
-    """True if tech LCAs fell below DECLINE_RATIO of the year before (which had >= DECLINE_MIN)."""
-    if not db.trend_fys:
-        return False
-    prev, last = (tot["lca_tech_by_fy"].get(fy, 0) for fy in db.trend_fys)
+def _fell(prev, last):
     return prev >= DECLINE_MIN and last < DECLINE_RATIO * prev
+
+
+def decline_signals(db, tot):
+    """Which signals fell below DECLINE_RATIO of the year before (which had
+    >= DECLINE_MIN): "uscis" (initial approvals, the latest 2 USCIS fiscal
+    years) and / or "lca" (tech LCAs, the latest 2 full DOL fiscal years)."""
+    out = []
+    fys = sorted(db.recent_fys)
+    if len(fys) == 2 and _fell(*(tot["uscis_initial_by_fy"].get(fy, {}).get("approved", 0) for fy in fys)):
+        out.append("uscis")
+    if db.trend_fys and _fell(*(tot["lca_tech_by_fy"].get(fy, 0) for fy in db.trend_fys)):
+        out.append("lca")
+    return out
+
+
+def declining(db, tot):
+    """True if either signal fell (decline_signals)."""
+    return bool(decline_signals(db, tot))
 
 
 def window_uscis(db, tot):
@@ -297,11 +313,13 @@ def _fy(fy):
 
 
 def _evidence(db, tot):
-    arrow = " ↓" if declining(db, tot) else ""
+    signals = decline_signals(db, tot)
+    arrow = " ↓" if "lca" in signals else ""
     if not db.window:
         return f"USCIS init n/a, tech LCA={tot['lca_tech']}{arrow}"
     span = f"{_fy(db.window[0])}–{_fy(db.window[-1])}" if len(db.window) > 1 else _fy(db.window[0])
     uscis = " ".join(f"{_fy(fy)}={tot['uscis_initial_by_fy'].get(fy, {}).get('approved', 0)}" for fy in db.window)
+    uscis += " ↓" if "uscis" in signals else ""
     if db.lca_window is None:
         lca = f"tech LCA {tot['lca_tech']} (all years){arrow}"
     else:
@@ -393,7 +411,7 @@ def lookup(company, db=None, overrides=None):
     q = aliases.get(q0, q0)
     res = {"company": company, "key": q, "tier": "not_found", "evidence": "", "matched_name": "",
            "match": None, "confidence": 0.0, "records": [], "totals": None, "flags": [], "merged": [],
-           "mixed_names": [], "cap_exempt_maybe": False,
+           "mixed_names": [], "cap_exempt_maybe": False, "decline": [],
            "pin": None, "aliased": q0 in aliases, "everify": everify(company, ov, aliases)}
     if db is None:
         res.update(match="no_db", evidence="sponsors.json not built")
@@ -419,6 +437,7 @@ def lookup(company, db=None, overrides=None):
                        match=how, confidence=conf,
                        matched_name=(db.records[main].get("names") or [main])[0],
                        flags=[DECLINE_FLAG] if declining(db, tot) else [],
+                       decline=decline_signals(db, tot),
                        merged=[] if q0 in aliases else merged_employers(db, keys),
                        mixed_names=[] if q0 in aliases else tot["mixed_names"],
                        cap_exempt_maybe=cap_exempt_maybe(company, names, tot["naics"], ov),

@@ -363,6 +363,34 @@ def test_strong_counts_both_signals_in_the_same_window():
     assert r["tier"] == "some" and "tech LCA 4 (FY25=4; FY26 partial, not counted)" in r["evidence"]
 
 
+def u(fy25, fy26):
+    return {"2025": {"approved": fy25, "denied": 0}, "2026": {"approved": fy26, "denied": 0}}
+
+
+USCIS_TREND = {
+    "_meta": {"uscis_fys": [2026, 2025, 2024], "lca_quarters": {"2025": [1, 2, 3, 4], "2026": [1, 2, 3, 4]}},
+    "dropping": dict(rec(["Dropping Inc"], tech=60), lca_tech_by_fy={"2025": 30, "2026": 30},
+                     uscis_initial_by_fy=u(66, 4)),
+    "both down": dict(rec(["Both Down Inc"], tech=200), lca_tech_by_fy={"2025": 150, "2026": 50},
+                      uscis_initial_by_fy=u(40, 10)),
+    "few": dict(rec(["Few Inc"], tech=20), lca_tech_by_fy={"2025": 10, "2026": 10}, uscis_initial_by_fy=u(9, 1)),
+    "halved": dict(rec(["Halved Inc"], tech=20), lca_tech_by_fy={"2025": 10, "2026": 10},
+                   uscis_initial_by_fy=u(20, 10)),
+}
+
+
+def test_declining_on_uscis_approvals_shows_which_signal():
+    db = L.DB(json.loads(json.dumps(USCIS_TREND)), aliases={})
+    r = look(db, "Dropping")
+    assert r["flags"] == ["h1b_declining"] and r["decline"] == ["uscis"]
+    assert r["evidence"].startswith("FY25–FY26: USCIS init 70 (FY25=66 FY26=4 ↓), tech LCA 60 (FY25=30 FY26=30)")
+    r = look(db, "Both Down")
+    assert r["decline"] == ["uscis", "lca"]
+    assert "USCIS init 50 (FY25=40 FY26=10 ↓), tech LCA 200 (FY25=150 FY26=50 ↓)" in r["evidence"]
+    assert look(db, "Few")["flags"] == []          # FY25 under 10
+    assert look(db, "Halved")["flags"] == []       # exactly 50%: not below
+
+
 def test_trend_needs_two_full_fiscal_years():
     data = json.loads(json.dumps(TREND))
     data["_meta"]["lca_quarters"]["2026"] = [1, 2]   # FY2026 half loaded
