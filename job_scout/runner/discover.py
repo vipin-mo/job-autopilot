@@ -2,6 +2,7 @@
 
   python -m job_scout.runner.discover            # fetch, screen, queue (+approve)
   python -m job_scout.runner.discover --dry-run  # screen and print, change nothing
+  python -m job_scout.runner.discover --url URL [--dry-run]  # screen one posting, print everything
 
 1. job_scout/fetch_jobs.py pulls new listings (company boards, GitHub
    new-grad trackers, Jobright), already filtered by profile/search.json
@@ -45,6 +46,7 @@ from . import answerer, config, form
 from .run import NEEDS_SPONSOR, gate
 
 sys.path.insert(0, str(config.ROOT / "job_scout"))
+import ats_hosts  # noqa: E402
 import auto_apply  # noqa: E402
 import defense  # noqa: E402
 import manual_only  # noqa: E402
@@ -303,6 +305,117 @@ def auto_approve(added, approvals):
     return held
 
 
+def queue_entry(j, e):
+    """The to_apply.json entry for a job that passed screening."""
+    return {
+        "company": j["company"], "title": j["title"],
+        "location": e["location"] or j.get("location", ""),
+        "comp": f"up to ${e['pay_max_annual_usd']:,.0f}" if e["pay_max_annual_usd"] else "",
+        "score": e["fit_score"], "h1b_sponsorship": j.get("h1b_sponsorship", "unknown"),
+        "sponsor_tier": j.get("sponsor_tier"), "sponsor_evidence": j.get("sponsor_evidence"),
+        "sponsor_match": j.get("sponsor_match"),
+        "red_flags": sorted(set((j.get("red_flags") or []) + e["red_flags"])),
+        "source": j.get("source", ""), "url": j["url"],
+        **({"short_url": j["short_url"]} if j.get("short_url") else {}),
+        "first_seen": dt.date.today().isoformat(),
+        "posting_details": {"checked": dt.date.today().isoformat(), "evidence": e["evidence"]},
+    }
+
+
+def job_for_url(url, listings=None):
+    """The fetched listing for url (data/raw/latest.json, then the queue),
+    else a bare job (company/title filled in from the page later)."""
+    if listings is None:
+        latest = config.paths.DATA_DIR / "raw" / "latest.json"
+        listings = (json.loads(latest.read_text())["jobs"] if latest.exists() else []) \
+            + auto_apply.load(auto_apply.TO_APPLY, [])
+    nu = norm_url(url)
+    for j in listings:
+        if j.get("url") and norm_url(j["url"]) == nu:
+            return {**j, "url": url}
+    return {"company": "", "title": "", "url": url, "source": "url", "red_flags": []}
+
+
+def url_verdict(j, txt, eligibility=None, lookup=None, policy=None):
+    """Screen one posting's text with the same rules as a discover run.
+    Returns a report dict; "queue" is True only if discover would add it."""
+    eligibility = eligibility or answerer.eligibility
+    rep = {"job": {k: j.get(k) for k in ("company", "title", "url", "source", "posted", "red_flags")},
+           "manual_only": manual_only.is_manual_only(j["company"]), "defense": None, "sponsor": None,
+           "sponsor_action": None}
+    if NEEDS_SPONSOR:
+        d = defense.reason(j["company"], j["title"])
+        rep["defense"] = f"defense/clearance: {d}" if d else None
+        if defense.maybe(j["title"]):
+            j["red_flags"] = sorted(set((j.get("red_flags") or []) + [defense.FLAG]))
+        kept, skipped, results = sponsor_check([j], policy=policy, lookup=lookup)
+        rep["sponsor"] = {k: v for k, v in results[0].items() if k != "record"}
+        rep["sponsor_action"] = skipped[0][1] if skipped else sponsors.gate(results[0], policy or sponsors.policy())
+    e = eligibility(txt, j["company"], j["title"])
+    if e.get("page_error") and not form.looks_like_outage(txt):
+        e["page_error"] = False
+    why = gate(e)
+    if why is None and e["fit_score"] < MIN_SCORE:
+        why = f"fit score {e['fit_score']} < {MIN_SCORE}"
+    rep["eligibility"], rep["gate"] = e, why
+    blockers = [b for b in (
+        "manual-only company (apply by hand)" if rep["manual_only"] else None,
+        rep["defense"], rep["sponsor_action"] if (rep["sponsor_action"] or "").startswith("H1B:") else None,
+        "posting closed" if why == "CLOSED" else why) if b]
+    rep["blocked"], rep["queue"] = blockers, not blockers
+    rep["red_flags"] = sorted(set((j.get("red_flags") or []) + (e.get("red_flags") or [])))
+    return rep
+
+
+def screen_url(url, dry_run):
+    """discover --url: screen one posting and print everything. Without
+    --dry-run a passing posting is added to to_apply.json (never approved)
+    and the posting is marked seen."""
+    bad = ats_hosts.suspicious(url)
+    if bad:
+        sys.exit(f"refusing {url}: {bad}")
+    j = job_for_url(url)
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True, env=config.child_env())
+        page = browser.new_page()
+        try:
+            page.goto(url, wait_until="domcontentloaded", timeout=45000)
+            page.wait_for_timeout(2500)
+            txt = form.page_text(page, 30000)
+            final, title = page.url, page.title()
+        except Exception as ex:  # noqa: BLE001 — page didn't load
+            sys.exit(f"{url} didn't load: {type(ex).__name__}: {str(ex).splitlines()[0][:160] if str(ex) else ''}")
+        finally:
+            browser.close()
+    bad = ats_hosts.suspicious(final)
+    if bad:
+        sys.exit(f"refusing {url}: redirected to {final} ({bad})")
+    if not j["company"]:
+        j["company"] = ats_hosts.hostname(final)
+        j["title"] = title.strip()
+    rep = url_verdict(j, txt)
+    e = rep["eligibility"]
+    print(json.dumps(rep, indent=1, ensure_ascii=False, default=str))
+    print(f"\nmax_experience_allowed_years: {e.get('max_experience_allowed_years')!r}"
+          f"  quote: {e.get('max_experience_quote')!r}")
+    print(f"gate(): {rep['gate']!r}")
+    print(f"red flags: {', '.join(rep['red_flags']) or 'none'}")
+    print("verdict: " + ("would ADD to the queue" if rep["queue"] else "skip — " + "; ".join(rep["blocked"])))
+    if dry_run:
+        print("[dry-run] nothing saved")
+        return rep
+    if rep["queue"]:
+        queue = auto_apply.load(auto_apply.TO_APPLY, [])
+        if norm_url(url) not in {norm_url(q["url"]) for q in queue if q.get("url")}:
+            j["red_flags"] = rep["red_flags"]
+            queue = sorted(queue + [queue_entry(j, e)], key=lambda x: -x.get("score", 0))
+            auto_apply.save(auto_apply.TO_APPLY, queue)
+            print(f"added to {auto_apply.TO_APPLY.name} (not approved)")
+    if not rep["manual_only"]:  # manual-only jobs stay listed in manual_only.md
+        seen_store.mark([j])
+    return rep
+
+
 def seen_keys(jobs):
     """The jobs plus, for resolved short links, a copy under the short URL:
     fetch_jobs sees the short link again next run and must find it seen."""
@@ -315,9 +428,13 @@ def main():
     p.add_argument("--max", type=int, default=MAX_SCREEN, help="postings to screen this run")
     p.add_argument("--manual-max", type=int, default=MANUAL_MAX,
                    help="manual-only postings to fit-score this run (never queued)")
+    p.add_argument("--url", help="screen just this posting (https), print the full result; no fetch")
     args = p.parse_args()
 
     answerer.assert_sandboxed()
+    if args.url:
+        screen_url(args.url, args.dry_run)
+        return
     subprocess.run([sys.executable, str(config.ROOT / "job_scout" / "fetch_jobs.py")], check=True,
                    env=config.child_env())
     fresh = json.loads((config.paths.DATA_DIR / "raw" / "latest.json").read_text())["jobs"]
@@ -385,19 +502,7 @@ def main():
             if why:
                 print(f"skip  {j['company']} — {j['title']}: {why[:160]}")
                 continue
-            entry = {
-                "company": j["company"], "title": j["title"],
-                "location": e["location"] or j.get("location", ""),
-                "comp": f"up to ${e['pay_max_annual_usd']:,.0f}" if e["pay_max_annual_usd"] else "",
-                "score": e["fit_score"], "h1b_sponsorship": j.get("h1b_sponsorship", "unknown"),
-                "sponsor_tier": j.get("sponsor_tier"), "sponsor_evidence": j.get("sponsor_evidence"),
-                "sponsor_match": j.get("sponsor_match"),
-                "red_flags": sorted(set((j.get("red_flags") or []) + e["red_flags"])),
-                "source": j.get("source", ""), "url": j["url"],
-                **({"short_url": j["short_url"]} if j.get("short_url") else {}),
-                "first_seen": dt.date.today().isoformat(),
-                "posting_details": {"checked": dt.date.today().isoformat(), "evidence": e["evidence"]},
-            }
+            entry = queue_entry(j, e)
             added.append(entry)
             print(f"ADD   {e['fit_score']:>3} {j['company']} — {j['title']} ({entry['location']}, {entry['comp'] or 'pay n/a'})")
         manual = manual_only.load()

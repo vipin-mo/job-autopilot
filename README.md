@@ -111,6 +111,7 @@ bash deploy/setup.sh            # venv, Playwright Chromium, .env, profile/ from
    .venv/bin/python job_scout/fetch_jobs.py                      # what would be found
    .venv/bin/python -m job_scout.runner.discover --dry-run       # what would pass screening
    .venv/bin/python -m job_scout.runner.discover                 # screen + queue for real
+   .venv/bin/python -m job_scout.runner.discover --url URL --dry-run  # one posting: full screening result
    .venv/bin/python job_scout/auto_apply.py review               # numbered list of queued jobs
    .venv/bin/python job_scout/auto_apply.py approve 1 3 5-7      # approve some
    .venv/bin/python -m job_scout.runner.run --dry-run            # fill forms, never submit
