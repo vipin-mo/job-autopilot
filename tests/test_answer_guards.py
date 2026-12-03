@@ -4,7 +4,7 @@ import pytest
 
 from job_scout.runner import answerer
 
-SEL = {"id": "f1", "kind": "select", "required": True, "label": "Year of High School Graduation",
+SEL = {"id": "f1", "kind": "select", "required": True, "label": "Year you first used Python",
        "options": ["2012", "2013", "Other"]}
 
 

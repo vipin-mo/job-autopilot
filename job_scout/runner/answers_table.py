@@ -277,8 +277,8 @@ RULES = [
      lambda f: _S.get("offer_deadlines")),
     (r"(name of (your )?|^)high school( name)?\s*$|high school (name|attended)|which high school",
      lambda f: _filled("education.high_school_name", _HS.get("high_school_name"))),
-    (r"high school.{0,30}(graduat|year|date)|(year|date) of high school", 
-     lambda f: _filled("education.high_school_grad_year", _HS.get("high_school_grad_year"))),
+    (r"high school.{0,30}(graduat|year|date)|(year|date) of high school",
+     lambda f: _year_choice(f, _filled("education.high_school_grad_year", _HS.get("high_school_grad_year")))),
     (LANGUAGE_RX, lambda f: _language(f)),
     (r"preferred (office |work |job )?locations?|(office|location) preferences?|which (office|location)s?\b|"
      r"office locations?\b.{0,40}(prefer|work from|like)|prefer(red)? to work (from|in)",
@@ -479,6 +479,16 @@ def _how_heard(f):
         if hit:
             return hit
     return pick_option(P["how_heard"], opts)
+
+
+def _year_choice(f, year):
+    """A known year on a list of years that doesn't include it: the form's
+    "Other" option if it has one (that is the true answer), else needs you."""
+    opts = f.get("options") or []
+    if isinstance(year, NeedsHuman) or not opts or str(year) in opts:
+        return year
+    other = next((o for o in opts if re.match(r"\s*other\b", o, re.I)), None)
+    return other or NeedsHuman(f"{f.get('label', 'year')}: {year} is not among the options")
 
 
 def _filled(path, v):

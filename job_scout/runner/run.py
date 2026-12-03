@@ -523,8 +523,8 @@ def main():
                 break
             job["slug"] = "".join(c if c.isalnum() else "-" for c in f"{job['company']}-{job['title']}")[:80]
             job["form_url"] = adapters.for_url(job["url"]).form_url(job["url"])
-            job["resume_file"], job["resume_text"] = pick_resume(job, upload_root / job["slug"])
             print(f"- {job['company']} — {job['title']}")
+            job["resume_file"], job["resume_text"] = pick_resume(job, upload_root / job["slug"])
             page = ctx.new_page()
             try:
                 if apply_one(page, job, run_dir, args.dry_run) == "submitted":
