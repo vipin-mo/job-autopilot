@@ -47,8 +47,9 @@
   // the question text above a control that has no <label> (Lever custom questions)
   const textArea = (el) => {
     for (let n = el.parentElement, i = 0; n && n !== document.body && i < 4; n = n.parentElement, i++) {
-      const own = clean(el.value || "");
-      const lines = (n.innerText || "").split("\n").map(clean).filter((l) => l && l !== own && !/^[*✱]$/.test(l));
+      // skip the control's own text (its value, a select's option list)
+      const own = new Set([clean(el.value || ""), ...(el.innerText || "").split("\n").map(clean)]);
+      const lines = (n.innerText || "").split("\n").map(clean).filter((l) => l && !own.has(l) && !/^[*✱]$/.test(l));
       if (lines.length) return { box: n, label: strip(lines[0]) };
     }
     return null;

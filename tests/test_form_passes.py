@@ -130,6 +130,8 @@ LEVER_LIKE = """<form><ul>
     <li><label><input type="radio" name="cards[abc][field0]" value="No" required>No</label></li></ul></div></li>
 <li class="application-question"><div class="application-label"><div class="text">Describe a project<span class="required">✱</span></div></div>
   <div class="application-field"><textarea name="cards[abc][field1]" required></textarea></div></li>
+<li class="application-question"><div class="text">Year of graduation<span class="required">✱</span></div>
+  <select name="cards[abc][field2]" required><option value="">Select...</option><option>2016</option></select></li>
 <li><label for="loc">Current location <span class="required">✱</span>
   <div class="dropdown-results">No location found. Try entering a different location</div></label>
   <input id="loc" name="location" required></li>
@@ -140,10 +142,11 @@ def test_required_check_reads_groups_and_question_text(chromium_page):
     page = chromium_page
     page.set_content(LEVER_LIKE)
     assert form.unanswered_required(page) == [
-        "Are you legally authorized to work here?", "Describe a project", "Current location"]
+        "Are you legally authorized to work here?", "Describe a project", "Year of graduation", "Current location"]
     page.check("input[value=No]")
     page.fill("textarea", "A key-value store.")
     page.fill("#loc", "Springfield, IL, USA")
+    page.select_option("select", label="2016")
     assert form.unanswered_required(page) == []    # the unpicked "Yes" is not a question of its own
 
 
@@ -166,3 +169,11 @@ def test_typeahead_that_needs_keystrokes(chromium_page):
     f = form.read_fields(page)[0]
     form.fill(page, f, "Springfield")
     assert page.locator("#city").input_value() == "Springfield, IL, USA"
+
+
+def test_long_answers_are_never_retyped_key_by_key(chromium_page):
+    page = chromium_page
+    page.set_content('<label for="e">What kind of company would you work at?</label><textarea id="e"></textarea>')
+    f = form.read_fields(page)[0]
+    form.fill(page, f, "word " * 300)      # fill() once; a keystroke retype would take minutes
+    assert len(page.locator("#e").input_value()) == 1500

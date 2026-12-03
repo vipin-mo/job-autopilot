@@ -240,7 +240,8 @@ def fill(page, f, value):
             page.wait_for_timeout(900)
             # typeahead text inputs (e.g. Lever "Current location") need a suggestion picked
             hit = _suggestions(page, value)
-            if not hit.count() and TYPEAHEAD_RX.search(f.get("label") or ""):
+            if (not hit.count() and k == "text" and len(str(value)) <= 60
+                    and len(f.get("label") or "") <= 60 and TYPEAHEAD_RX.search(f.get("label") or "")):
                 # some typeaheads search only on real keystrokes, not on fill()
                 el.fill("")
                 el.type(str(value), delay=60)
