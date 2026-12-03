@@ -22,6 +22,9 @@ approval.
                                    (merged match: [a]ll keeps the whole group, [m]ain only, [n]o)
   sponsor-confirm --all-unconfirmed  the same, for each flagged company in the queue + latest fetch; q quits
   everify COMPANY yes|no|unknown   record what you found at e-verify.gov (shown in review)
+  resume-set URL ai|ml|swe|cloud|fde   upload that base résumé for this job (essays read its text)
+  answer URL "LABEL PART" "VALUE"  this job's answer for any field whose label contains LABEL PART
+                                   (used before the profile table and the model; banned claims still checked)
 
 "Numbers" are positions in the current `review` output.  Stdlib only.
 """
@@ -38,6 +41,7 @@ from urllib.parse import urlparse
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "job_scout"))
 import ats_hosts  # noqa: E402
+import job_choices  # noqa: E402
 import manual_only  # noqa: E402
 from apply_tracking import norm_url, record_applied  # noqa: E402
 from company_key import aliases_path, company_key  # noqa: E402
@@ -251,6 +255,7 @@ def cmd_next(args):
             "red_flags": j.get("red_flags") or [],
             # what the answer rules need: where it was found, a row's own source
             "source": j.get("source", ""),
+            **({"resume": job_choices.resume_for(j["url"])} if job_choices.resume_for(j["url"]) else {}),
             **{k: j[k] for k in ("how_heard", "cap_exempt_maybe") if j.get(k)},
             "previous_attempts": attempts(log, nu),
         })
@@ -465,6 +470,30 @@ def cmd_sponsor_confirm(args):
           f"of {len(todo)}")
 
 
+def _known_job(url):
+    queue = load(TO_APPLY, [])
+    j = next((j for j in queue if norm_url(j["url"]) == norm_url(url)), None)
+    if not j:
+        sys.exit(f"not in the queue: {url}")
+    return j
+
+
+def cmd_resume_set(args):
+    j = _known_job(args.url)
+    try:
+        job_choices.set_resume(j["url"], args.track)
+    except (ValueError, FileNotFoundError) as e:
+        sys.exit(str(e))
+    print(f"{j['company']} — {j['title']}: upload resumes/base/{args.track}.pdf "
+          f"(saved in {job_choices.RESUME_CHOICE})")
+
+
+def cmd_answer(args):
+    j = _known_job(args.url)
+    path = job_choices.set_answer(j["url"], args.label, args.value)
+    print(f"{j['company']} — {j['title']}: fields containing {args.label!r} -> {args.value!r} (saved in {path})")
+
+
 def cmd_everify(args):
     sponsors.set_everify(args.company, args.value)
     print(f"E-Verify for {args.company}: {args.value} (saved in {sponsors.overrides_path()})")
@@ -506,6 +535,15 @@ def main():
     ev.add_argument("company")
     ev.add_argument("value", choices=sponsors.EVERIFY_VALUES)
     ev.set_defaults(fn=cmd_everify)
+    rs = sub.add_parser("resume-set")
+    rs.add_argument("url")
+    rs.add_argument("track", choices=job_choices.TRACKS)
+    rs.set_defaults(fn=cmd_resume_set)
+    an = sub.add_parser("answer")
+    an.add_argument("url")
+    an.add_argument("label", help="part of the field's label (any case)")
+    an.add_argument("value")
+    an.set_defaults(fn=cmd_answer)
     args = p.parse_args()
     args.fn(args)
 

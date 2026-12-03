@@ -25,6 +25,7 @@ from playwright.sync_api import sync_playwright
 
 from . import adapters, answerer, banned_claims, config, form, gmail, resume_file, workday
 import ats_hosts  # noqa: E402 — on sys.path via config
+import job_choices  # noqa: E402
 import defense  # noqa: E402
 import manual_only  # noqa: E402
 import needs_you  # noqa: E402
@@ -275,6 +276,18 @@ def left_ats(page, ad):
     return None
 
 
+def pick_resume(job, dest_dir):
+    """(upload path, text) of this job's résumé: the base PDF chosen with
+    `auto_apply.py resume-set` (job["resume"]), else profile.json resume_pdf.
+    TODO(Prompt 6): a tailored résumé goes through banned_claims.resume_or_base."""
+    src = job_choices.base_resume(job["resume"]) if job.get("resume") else config.RESUME
+    if not src.exists():
+        raise FileNotFoundError(f"résumé not found: {src}")
+    text = resume_file.text(src)
+    print(f"  résumé: {src.name}" + ("" if text else " (no text found: 'not on your résumé' questions need you)"))
+    return str(resume_file.upload_copy(src, dest_dir)), text
+
+
 def apply_one(page, job, run_dir, dry):
     ad = adapters.for_url(job["url"])
     def shot(tag):
@@ -490,13 +503,7 @@ def main():
     print(f"{len(supported)} job(s) to run, {len(manual)} need you; artifacts in {run_dir}")
     # the uploaded copy is named "<First>_<Last>_Resume.pdf" (never "swe.pdf");
     # its text goes to the essay prompts, so they know what the employer has
-    # TODO(Prompt 6): per-job résumé choice replaces this one file.
-    upload_dir = Path(tempfile.mkdtemp(prefix="resume-"))
-    resume_upload = str(resume_file.upload_copy(config.RESUME, upload_dir))
-    resume_text = resume_file.text(config.RESUME)
-    if resume_text is None:
-        print(f"  note: no text for {config.RESUME.name} (no .txt/.docx found): "
-              "'not on your résumé' questions will need you")
+    upload_root = Path(tempfile.mkdtemp(prefix="resume-"))
 
     move_old_session()
     no_pw = config.get("RUNNER_NO_PASSWORD") == "1"
@@ -516,7 +523,7 @@ def main():
                 break
             job["slug"] = "".join(c if c.isalnum() else "-" for c in f"{job['company']}-{job['title']}")[:80]
             job["form_url"] = adapters.for_url(job["url"]).form_url(job["url"])
-            job["resume_file"], job["resume_text"] = resume_upload, resume_text
+            job["resume_file"], job["resume_text"] = pick_resume(job, upload_root / job["slug"])
             print(f"- {job['company']} — {job['title']}")
             page = ctx.new_page()
             try:
@@ -537,7 +544,7 @@ def main():
         except Exception:
             pass
         ctx.close()
-    shutil.rmtree(upload_dir, ignore_errors=True)
+    shutil.rmtree(upload_root, ignore_errors=True)
 
     if manual:
         lines = [f"- [ ] **{j['company']}** — {j['title']} [{j['ats']}]\n      {j['url']}" for j in manual]
