@@ -1,0 +1,153 @@
+"""Daily Gmail picks import (picks.py). Everything here is made up: a fake
+JobSearch folder with a tracker CSV and a daily report."""
+import csv
+import json
+from types import SimpleNamespace
+
+import pytest
+
+import off_site
+import picks
+
+COLS = ["date_found", "company", "title", "location", "link", "track", "resume", "fit_score", "sponsorship",
+        "status", "notes"]
+REPORT = """# Job picks — 2026-12-03
+
+## Picks (3)
+
+| # | Role | Company | Location | Link | Fit | Why | Resume | Sponsorship | Level flag |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | Software Engineer I | Globex | Austin TX | [LinkedIn](https://www.linkedin.com/jobs/view/111/) · [Globex Ashby](https://jobs.ashbyhq.com/globex/1a2b) | 8 | x | Backend/SWE | Known sponsor | - |
+| 2 | **Data Engineer** | Initech | Remote US | [Glassdoor](https://www.glassdoor.com/job/222) · [Initech careers](https://careers.initech.example/jobs/9) | 7 | x | Backend/SWE | ? | - |
+| 3 | ML Engineer | Hooli | NYC | [Jobright](https://jobright.ai/jobs/info/333) · [Hooli site](https://hooli.example/careers?gh_jid=4455) | 7 | x | ML | ? | - |
+"""
+
+
+def row(company, title, link, status="new", notes="", **extra):
+    return {"date_found": "2026-12-03", "company": company, "title": title, "location": "US", "link": link,
+            "track": "Backend/SWE", "resume": "Backend/SWE", "fit_score": "8", "sponsorship": "?",
+            "status": status, "notes": notes, **extra}
+
+
+@pytest.fixture
+def folder(tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    data.mkdir()
+    for mod, names in ((picks, {"DATA_DIR": data, "INBOX": data / "picks.json", "MANUAL_APPS": data / "manual_applications.json",
+                                "MANUAL_PICKS": data / "manual_picks.md"}),
+                       (off_site, {"STORE": data / "off_site.json", "REPORT": data / "off_site.md"})):
+        for k, v in names.items():
+            monkeypatch.setattr(mod, k, v)
+    root = tmp_path / "JobSearch"
+    (root / "daily").mkdir(parents=True)
+    (root / "daily" / "2026-12-03.md").write_text(REPORT)
+
+    def write(rows, cols=COLS):
+        with (root / "jobs-tracker.csv").open("w", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=cols)
+            w.writeheader()
+            w.writerows(rows)
+    return SimpleNamespace(root=root, write=write, data=data)
+
+
+ROWS = [
+    row("Globex", "Software Engineer I", "https://www.linkedin.com/jobs/view/111/"),
+    row("Initech", "Data Engineer", "https://www.glassdoor.com/job/222"),
+    row("Hooli", "ML Engineer", "https://jobright.ai/jobs/info/333"),
+    row("Vandelay", "Backend Engineer", "https://www.linkedin.com/jobs/view/444/"),
+    row("Acme", "Platform Engineer", "https://www.linkedin.com/jobs/view/555/", status="Applied", notes="2026-11-28 via referral"),
+    row("Umbrella", "SWE II", "https://www.linkedin.com/jobs/view/666/", status="Skipped"),
+]
+
+
+def test_employer_links_from_the_daily_report(folder):
+    found = picks.daily_links(folder.root)
+    assert found["globex::software engineer i"] == ["https://jobs.ashbyhq.com/globex/1a2b"]   # LinkedIn left out
+    assert found["initech::data engineer"] == ["https://careers.initech.example/jobs/9"]       # ** stripped from role
+
+
+def test_routing(folder):
+    folder.write(ROWS)
+    done, state = picks.import_picks(folder.root, "2026-12-03")
+    routes = {r["company"]: r["route"] for r in state["rows"].values()}
+    assert routes == {"Globex": "inbox", "Initech": "off_site", "Hooli": "off_site", "Vandelay": "manual_pick",
+                      "Acme": "manual_applied", "Umbrella": "csv_skipped"}
+    inbox = picks.inbox_jobs()
+    assert inbox[0]["url"] == "https://jobs.ashbyhq.com/globex/1a2b" and inbox[0]["source"] == "daily-picks"
+    assert inbox[0]["how_heard"] == "LinkedIn" and inbox[0]["picks_score"] == "8" and inbox[0]["resume_track"] == "swe"
+    store = off_site.load()
+    assert set(store) == {"https://careers.initech.example/jobs/9", "https://hooli.example/careers?gh_jid=4455"}
+    assert off_site.gh_jid("https://hooli.example/careers?gh_jid=4455") == "4455"               # converted later
+    md = picks.MANUAL_PICKS.read_text()
+    assert "Vandelay" in md and "https://www.linkedin.com/jobs/view/444/" in md and "Globex" not in md
+
+
+def test_applied_rows_become_manual_applications(folder):
+    folder.write(ROWS + [row("Initrode", "SWE", "https://www.linkedin.com/jobs/view/777/", status="applied",
+                             applied_date="2026-11-30")], COLS + ["applied_date"])
+    done, _ = picks.import_picks(folder.root, "2026-12-03")
+    apps = json.loads(picks.MANUAL_APPS.read_text())
+    assert apps["acme::platform engineer"]["date"] == "2026-11-28"          # from the start of notes
+    assert apps["initrode::swe"]["date"] == "2026-11-30"                     # applied_date column wins
+    assert {r["company"] for r in done["manual_applied"]} == {"Acme", "Initrode"}
+    assert all(a["via"] == "daily-picks" for a in apps.values())
+
+
+@pytest.mark.parametrize("notes,want", [("2026-11-28 applied", "2026-11-28"), ("11/29 applied", f"{__import__('datetime').date.today().year}-11-29"),
+                                        ("applied via referral", __import__("datetime").date.today().isoformat())])
+def test_applied_date(notes, want):
+    assert picks.applied_date({"notes": notes}) == want
+
+
+def test_dedupe_against_what_job_autopilot_has(folder):
+    (folder.data / "to_apply.json").write_text(json.dumps([{"company": "Vandelay", "title": "Backend Engineer",
+                                                            "url": "https://jobs.lever.co/vandelay/1"}]))
+    (folder.data / "seen.json").write_text(json.dumps({"https://jobs.ashbyhq.com/globex/1a2b": {}}))
+    (folder.data / "applications.json").write_text(json.dumps({"hooli::ml engineer": {}}))
+    folder.write(ROWS + [ROWS[1]])                                          # a duplicate row, too
+    done, state = picks.import_picks(folder.root, "2026-12-03")
+    routes = {r["company"]: r["route"] for r in state["rows"].values()}
+    assert routes["Vandelay"] == routes["Globex"] == routes["Hooli"] == "known"   # queued / screened / applied
+    assert len(done["off_site"]) == 1                                          # Initech once
+
+
+def test_a_skipped_row_set_back_to_new_comes_back(folder):
+    folder.write([row("Umbrella", "SWE II", "https://www.linkedin.com/jobs/view/666/", status="Skipped")])
+    picks.import_picks(folder.root)
+    folder.write([row("Umbrella", "SWE II", "https://www.linkedin.com/jobs/view/666/", status="new")])
+    _, state = picks.import_picks(folder.root)
+    assert state["rows"]["umbrella::swe ii"]["route"] == "manual_pick"
+
+
+def test_but_not_one_job_autopilot_skipped(folder):
+    (folder.data / "approvals.json").write_text(json.dumps({"https://jobs.ashbyhq.com/globex/1a2b": {"decision": "skip"}}))
+    folder.write([dict(ROWS[0], status="Skipped")])
+    picks.import_picks(folder.root)
+    folder.write([ROWS[0]])
+    _, state = picks.import_picks(folder.root)
+    assert state["rows"]["globex::software engineer i"]["route"] == "known"
+
+
+def test_imported_rows_keep_their_route(folder):
+    folder.write(ROWS)
+    picks.import_picks(folder.root)
+    picks.mark_screened(picks.inbox_jobs())
+    _, state = picks.import_picks(folder.root)
+    assert state["rows"]["globex::software engineer i"]["route"] == "screened" and picks.inbox_jobs() == []
+
+
+def test_dry_import_writes_nothing(folder):
+    folder.write(ROWS)
+    done, state = picks.import_picks(folder.root, save=False)
+    assert "inbox" in done and not picks.INBOX.exists() and not picks.MANUAL_APPS.exists()
+    assert picks.inbox_jobs(state)
+
+
+def test_log_manual(folder):
+    (folder.data / "to_apply.json").write_text(json.dumps([{"company": "Globex", "title": "SWE", "url": "https://x/1"}]))
+    assert picks.log_manual("Globex", "SWE", date="2026-12-01", via="careers-site")
+    assert not picks.log_manual("Globex", "SWE", via="careers-site")            # same job: updated
+    assert json.loads((folder.data / "to_apply.json").read_text()) == []       # leaves the queue
+    assert json.loads(picks.MANUAL_APPS.read_text())["globex::swe"]["via"] == "careers-site"
+    with pytest.raises(ValueError):
+        picks.log_manual("Globex", "SWE", via="carrier-pigeon")
