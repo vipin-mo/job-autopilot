@@ -10,7 +10,9 @@ adapter are listed in jobs/needs_you.md instead of being touched.
 """
 import argparse
 import datetime as dt
+import difflib
 import json
+import re
 import subprocess
 import sys
 import time
@@ -26,6 +28,9 @@ import needs_you  # noqa: E402
 from sponsors import lookup as sponsors  # noqa: E402
 
 NEEDS_SPONSOR = str(config.paths.profile()["work_auth"].get("needs_sponsorship", "No")).lower() == "yes"
+# work_auth.us_person_itar = "No": not a US citizen / green card holder /
+# ITAR "U.S. person", so postings that require one are skipped.
+NOT_US_PERSON = str(config.paths.profile()["work_auth"].get("us_person_itar", "")).strip().lower() == "no"
 
 AUTO_APPLY = [sys.executable, str(config.ROOT / "job_scout" / "auto_apply.py")]
 INFLIGHT = config.RUNS_DIR / "inflight.json"
@@ -86,7 +91,7 @@ def pre_form_reason(job):
         return f"defense/clearance: {why}"
     if sponsors.denied(company):
         return "sponsor override: deny"
-    res = sponsors.lookup(company)
+    res = sponsors.lookup(sponsors.name_for(job))
     if sponsors.gate(res) == "skip":
         return f"H1B:{res['tier']} (SPONSOR_POLICY={sponsors.policy()})"
     return None
@@ -117,16 +122,31 @@ def years_experience():
     return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
 
+def _squash(t):
+    return re.sub(r"[^a-z0-9]+", " ", (t or "").lower()).strip()
+
+
+def _quoted_in(quote, text):
+    """True if text already quotes most (60%+) of quote in one stretch:
+    the evidence often quotes just the core of the phrase."""
+    q, t = _squash(quote), _squash(text)
+    m = difflib.SequenceMatcher(None, q, t, autojunk=False).find_longest_match(0, len(q), 0, len(t))
+    return bool(q) and m.size >= 0.6 * len(q)
+
+
 def experience_cap(e, years=None):
     """The skip reason if the posting caps prior experience below yours
-    ("less than 12 months" when you have 3 years), quoting the posting, else
-    None. Adds the gating red flag exp_cap_exceeded to e."""
+    ("less than 12 months" when you have 3 years), quoting the posting
+    unless e["evidence"] already quotes it, else None. Adds the gating red
+    flag exp_cap_exceeded to e."""
     cap = e.get("max_experience_allowed_years")
     years = years_experience() if years is None else years
     if not isinstance(cap, (int, float)) or isinstance(cap, bool) or years is None or cap >= years:
         return None
     e["red_flags"] = sorted(set((e.get("red_flags") or []) + [EXP_CAP_FLAG]))
     quote = (e.get("max_experience_quote") or "").strip()
+    if quote and _quoted_in(quote, e.get("evidence")):
+        quote = ""  # gate() appends the evidence; don't say it twice
     return (f"posting allows at most {cap:g} year(s) of experience, you have {years:g}"
             + (f': "{quote[:150]}"' if quote else ""))
 
@@ -145,6 +165,8 @@ def gate(e):
         (e["location_ok"], "location outside your country"),
         (not e.get("exceeds_experience"), "requires more experience than your cap"),
         (cap_why is None, cap_why),
+        (not (NOT_US_PERSON and e.get("requires_us_person")),
+         "posting requires a U.S. person (citizen / green card / ITAR-EAR export control)"),
         (not (NEEDS_SPONSOR and e["explicitly_no_sponsorship"]), "posting says no visa sponsorship"),
         (pay is None and config.ALLOW_UNKNOWN_PAY or pay is not None and pay > config.MIN_PAY,
          f"pay {'not stated' if pay is None else f'tops out at ${pay:,.0f}'} (need > ${config.MIN_PAY:,})"),

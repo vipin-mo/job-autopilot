@@ -141,8 +141,13 @@ skips that day's pass.
 By default, jobs that pass screening still wait for your approval
 (`RUNNER_AUTO_APPROVE_DISCOVERED=0`). Set it to `1` to let discovery approve
 them, up to `JOB_DAILY_CAP` submissions per day. A job with a gating red
-flag (`no_h1b_history`, `defense_maybe`, `no_opt`, `requires_clearance`, ...)
-is never auto-approved; it waits for you in `review`.
+flag (`no_h1b_history`, `defense_maybe`, `no_opt`, `requires_clearance`,
+`itar_export_control`, ...) is never auto-approved; it waits for you in `review`.
+The screening model uses only the flag names in `answerer.RED_FLAGS`; any
+other comes out as `other:<text>`. Screening also skips a posting that caps
+experience below your `years_experience` (`exp_cap_exceeded`), and, when
+`work_auth.us_person_itar` is `"No"`, one that requires a U.S. citizen,
+green card holder or ITAR/EAR "U.S. person".
 
 ## Tests
 
@@ -211,6 +216,11 @@ sponsors new grads today.
 Add aliases (`"variant": "canonical"`) in `profile/company_aliases.json`;
 the manual-only check uses them too. Force a tier in
 `profile/sponsor_overrides.json`: `{"allow": [...], "deny": [...], "everify": {...}}`.
+When two employers share a short name, don't alias it globally: pin it for
+jobs on one employer's own board only, with `"board_aliases":
+{"workday/globex.wd1.myworkdayjobs.com": "Globex Data LLC"}` (keys are
+`greenhouse/slug`, `ashby/slug`, `lever/slug` or `workday/host`; see
+`ats_hosts.board`). The same name on any other board is looked up as is.
 
 The tier (how much they sponsor) and the match (how sure we are who this
 is) are separate: review lines read `match:exact 1.00 | H1B:strong (...)`.

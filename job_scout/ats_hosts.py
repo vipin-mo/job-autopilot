@@ -7,7 +7,7 @@ acme.myworkdayjobs.com.evil.example or https://acme.myworkdayjobs.com@evil.examp
 and the runner types your Workday password into whatever it treats as Workday.
 """
 import re
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 ATS_DOMAINS = {
     "workday": ("myworkdayjobs.com", "myworkdaysite.com"),
@@ -123,3 +123,26 @@ def suspicious(url):
         # brand with look-alike letters; employer job links don't use them
         return f"punycode host {host}"
     return None
+
+
+def board(url):
+    """The employer's own job board a URL is on, as "ats/slug", else None:
+      https://boards.greenhouse.io/globex/jobs/1        -> "greenhouse/globex"
+      https://jobs.ashbyhq.com/globex/...                -> "ashby/globex"
+      https://jobs.lever.co/globex/...                   -> "lever/globex"
+      https://globex.wd5.myworkdayjobs.com/en-US/X/...   -> "workday/globex.wd5.myworkdayjobs.com"
+    Only on a real ATS host (ats_for), so a look-alike never names a board."""
+    ats = ats_for(url)
+    if ats == "workday":
+        acct = workday_account(url)
+        return f"workday/{acct}" if acct else None
+    if ats not in ("greenhouse", "ashby", "lever"):
+        return None
+    s = urlsplit(url)
+    parts = [p for p in s.path.split("/") if p]
+    if ats == "greenhouse" and parts[:1] == ["embed"]:
+        slug = parse_qs(s.query).get("for", [""])[0]
+    else:
+        slug = parts[0] if parts else ""
+    slug = slug.lower()
+    return f"{ats}/{slug}" if re.fullmatch(r"[a-z0-9_-]+", slug) else None

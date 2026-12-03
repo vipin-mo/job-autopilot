@@ -113,6 +113,20 @@ def test_discover_resolves_dedupes_and_marks_seen(monkeypatch, capsys):
     assert "retry Globex — Software Engineer 4" in capsys.readouterr().out
 
 
+def test_a_duplicate_never_marks_the_kept_copy_seen():
+    """A tracker short link resolving to a board job's exact URL: the board
+    copy is kept (not screened yet this run), the tracker copy is a duplicate.
+    Marking the duplicate seen must not mark the board job's URL."""
+    board = {"company": "Globex", "title": "Engineer", "url": "https://jobs.ashbyhq.com/globex/1"}
+    dup = {"company": "Globex", "title": "New Grad: Engineer", "url": "https://jobs.ashbyhq.com/globex/1",
+           "short_url": "https://go.example.nyc/a"}
+    other = {"company": "Hooli", "title": "Engineer", "url": "https://jobs.lever.co/hooli/2"}
+    keys = [j["url"] for j in discover.to_mark_seen([dup, other], pending=[board])]
+    assert keys == ["https://jobs.lever.co/hooli/2", "https://go.example.nyc/a"]
+    assert [j["url"] for j in discover.to_mark_seen([dup], pending=[])] == [
+        "https://jobs.ashbyhq.com/globex/1", "https://go.example.nyc/a"]   # once screened, both forms
+
+
 def test_short_link_section_lists_given_up(tmp_path, monkeypatch):
     import needs_you
     monkeypatch.setattr(needs_you, "FILE", tmp_path / "needs_you.md")
