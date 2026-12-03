@@ -74,3 +74,14 @@ def test_job_for_url_uses_the_fetched_listing():
 def test_screen_url_refuses_bad_links(url):
     with pytest.raises(SystemExit, match="refusing"):
         discover.screen_url(url, dry_run=True)
+
+
+def test_cap_exempt_boost_counts_toward_the_min_score(monkeypatch):
+    monkeypatch.setattr(discover, "MIN_SCORE", 40)
+    exempt = dict(STRONG, cap_exempt_maybe=True)
+    rep = discover.url_verdict(job(), "t", eligibility=lambda *a: dict(OK, fit_score=37, red_flags=[]),
+                               lookup=lambda c: dict(exempt, company=c), policy="balanced")
+    assert rep["eligibility"]["fit_score"] == 42 and rep["queue"]          # 37 + 5 passes 40
+    rep = discover.url_verdict(job(), "t", eligibility=lambda *a: dict(OK, fit_score=37, red_flags=[]),
+                               lookup=lambda c: dict(STRONG, company=c), policy="balanced")
+    assert rep["eligibility"]["fit_score"] == 37 and not rep["queue"]
