@@ -71,7 +71,7 @@ def test_table_answers_prior_employment_at_this_company():
     from job_scout.runner import answers_table as t
     f = {"id": "f1", "kind": "yesno", "options": ["Yes", "No"], "required": True,
          "label": "Have you worked at Globex in the past in a Full-time, Part-time or Intern capacity?"}
-    assert t.resolve(f, [f], company="Globex") == "No"          # profile.example previously_employed = No
+    assert t.resolve(f, [f], company="Globex") == "No"          # not in profile.example employment
     assert t.resolve(f, [f], company="Initech") is None          # another company's name: not this rule
 
 
