@@ -13,14 +13,17 @@ import datetime as dt
 import difflib
 import json
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import traceback
+from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
-from . import adapters, answerer, banned_claims, config, form, gmail, workday
+from . import adapters, answerer, banned_claims, config, form, gmail, resume_file, workday
 import ats_hosts  # noqa: E402 — on sys.path via config
 import defense  # noqa: E402
 import manual_only  # noqa: E402
@@ -293,7 +296,7 @@ def apply_one(page, job, run_dir, dry):
     # TODO(Prompt 6): when this uploads a per-job tailored résumé, first call
     # banned_claims.resume_or_base(tailored_text, tailored_pdf, base_pdf) and upload
     # what it returns (the base résumé if any tailored line repeats a banned claim).
-    form.loc(page, resume[0]["id"]).set_input_files(str(config.RESUME))
+    form.loc(page, resume[0]["id"]).set_input_files(job["resume_file"])
     page.wait_for_timeout(4000)  # ATS résumé parsers prefill fields; re-read after
     covers = form.cover_letter_inputs(page, fields, resume[0]["id"])
     if covers:
@@ -307,10 +310,15 @@ def apply_one(page, job, run_dir, dry):
         page.wait_for_timeout(2500)
     fields = [f for f in form.read_fields(page) if f["kind"] != "file"]
 
-    answers, needs = answerer.answer(fields, form.page_text(page), job["company"], job["title"])
-    (run_dir / f"{job['slug']}-answers.json").write_text(json.dumps(
-        {"fields": fields, "answers": answers, "needs": needs}, indent=1))
-    if needs:
+    posting = form.page_text(page)
+    ask = lambda fs: answerer.answer(fs, posting, job["company"], job["title"],  # noqa: E731
+                                     resume_text=job.get("resume_text"))
+    answers, needs = ask(fields)
+    passes = [{"fields": fields, "answers": answers, "needs": needs}]
+    save = lambda: (run_dir / f"{job['slug']}-answers.json").write_text(json.dumps(  # noqa: E731
+        {"fields": fields, "answers": answers, "needs": needs, "passes": passes}, indent=1))
+    save()
+    if needs and not dry:  # a dry run fills what it can, to show the whole form
         qs = "; ".join(n["question"][:120] for n in needs[:5])
         return record(job["url"], "blocked", f"needs you: {qs}", dry)
 
@@ -318,13 +326,27 @@ def apply_one(page, job, run_dir, dry):
     if why:
         return record(job["url"], "blocked", why, dry)
     unfilled = form.fill_all(page, fields, answers)
-    if unfilled:
+    unfilled += form.fill_new_fields(page, fields, ask, passes)
+    save()
+    all_needs = [n for ps in passes for n in ps["needs"]]
+    missing = form.unanswered_required(page)   # final check, whatever extract.js read
+    problems = ([("blocked", "needs you: " + "; ".join(n["question"][:120] for n in all_needs[:5]))] if all_needs else []) + \
+        ([("failed", "could not fill: " + "; ".join(unfilled))] if unfilled else []) + \
+        ([("blocked", "required field unanswered: " + "; ".join(m[:120] for m in missing))] if missing else [])
+    print(f"  required-field check: {'OK, every required question has a value' if not missing else missing}")
+    if problems:
         shot("prefill")
-        return record(job["url"], "failed", "could not fill: " + "; ".join(unfilled), dry)
+        if not dry:
+            return record(job["url"], *problems[0], dry)
+        for status, note in problems:
+            record(job["url"], status, note, dry)
+        before = shot("before-submit")
+        print(f"  [dry-run] filled {sum(len(ps['answers']) for ps in passes)} field(s); screenshot {before}")
+        return problems[0][0]
 
     before = shot("before-submit")
     if dry:
-        print(f"  [dry-run] filled {len(answers)} field(s); screenshot {before}")
+        print(f"  [dry-run] filled {sum(len(ps['answers']) for ps in passes)} field(s); screenshot {before}")
         return "dry-run"
     if form.captcha_visible(page):
         return record(job["url"], "blocked", "captcha before submit", dry)
@@ -427,6 +449,15 @@ def main():
     run_dir = config.RUNS_DIR / dt.datetime.now().strftime("%Y-%m-%d_%H%M%S")
     run_dir.mkdir(parents=True)
     print(f"{len(supported)} job(s) to run, {len(manual)} need you; artifacts in {run_dir}")
+    # the uploaded copy is named "<First>_<Last>_Resume.pdf" (never "swe.pdf");
+    # its text goes to the essay prompts, so they know what the employer has
+    # TODO(Prompt 6): per-job résumé choice replaces this one file.
+    upload_dir = Path(tempfile.mkdtemp(prefix="resume-"))
+    resume_upload = str(resume_file.upload_copy(config.RESUME, upload_dir))
+    resume_text = resume_file.text(config.RESUME)
+    if resume_text is None:
+        print(f"  note: no text for {config.RESUME.name} (no .txt/.docx found): "
+              "'not on your résumé' questions will need you")
 
     move_old_session()
     no_pw = config.get("RUNNER_NO_PASSWORD") == "1"
@@ -446,6 +477,7 @@ def main():
                 break
             job["slug"] = "".join(c if c.isalnum() else "-" for c in f"{job['company']}-{job['title']}")[:80]
             job["form_url"] = adapters.for_url(job["url"]).form_url(job["url"])
+            job["resume_file"], job["resume_text"] = resume_upload, resume_text
             print(f"- {job['company']} — {job['title']}")
             page = ctx.new_page()
             try:
@@ -466,6 +498,7 @@ def main():
         except Exception:
             pass
         ctx.close()
+    shutil.rmtree(upload_dir, ignore_errors=True)
 
     if manual:
         lines = [f"- [ ] **{j['company']}** — {j['title']} [{j['ats']}]\n      {j['url']}" for j in manual]

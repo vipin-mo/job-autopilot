@@ -1,0 +1,123 @@
+"""Conditional questions answered in extra passes, and the final
+required-field check that runs before submit on every ATS. Made-up forms."""
+import zipfile
+
+import pytest
+
+from job_scout.runner import form, resume_file
+
+CONDITIONAL = """<form>
+<label for="h">Are you Hispanic/Latino? *</label>
+<select id="h" required><option value="">Select...</option><option>Yes</option><option>No</option></select>
+<div id="more"></div>
+<button type="submit">Submit</button>
+</form>
+<script>
+document.getElementById('h').addEventListener('change', () => {
+  document.getElementById('more').innerHTML =
+    '<label for="r">Please identify your race *</label>' +
+    '<select id="r" required><option value="">Select...</option><option>Asian</option><option>White</option></select>';
+});
+</script>"""
+
+
+def test_new_fields_after_an_answer_get_their_own_pass(chromium_page):
+    page = chromium_page
+    page.set_content(CONDITIONAL)
+    fields = form.read_fields(page)
+    assert [f["label"] for f in fields] == ["Are you Hispanic/Latino?"]
+    form.fill_all(page, fields, {fields[0]["id"]: {"value": "No"}})
+    asked = []
+
+    def ask(new):
+        asked.append([f["label"] for f in new])
+        return {f["id"]: {"value": "Asian"} for f in new}, []
+    passes = []
+    assert form.fill_new_fields(page, fields, ask, passes) == []
+    assert asked == [["Please identify your race"]] and len(passes) == 1
+    assert page.locator("#r").evaluate("e => e.options[e.selectedIndex].text") == "Asian"
+    assert form.unanswered_required(page) == []
+
+
+def test_at_most_three_extra_passes(chromium_page):
+    """A form that grows a new question after every answer: stop after 3."""
+    page = chromium_page
+    page.set_content("""<form><div id="box"></div></form><script>
+      let n = 0; const add = () => { n++; const d = document.createElement('div');
+        d.innerHTML = `<label for="q${n}">Question ${n} *</label><input id="q${n}" required>`;
+        document.getElementById('box').appendChild(d);
+        d.querySelector('input').addEventListener('change', add); };
+      add();</script>""")
+    fields = form.read_fields(page)
+    form.fill_all(page, fields, {fields[0]["id"]: {"value": "a"}})
+    passes = []
+    form.fill_new_fields(page, fields, lambda new: ({f["id"]: {"value": "a"} for f in new}, []), passes)
+    assert len(passes) == 3
+    assert form.unanswered_required(page) == ["Question 5"]   # the check still catches the rest
+
+
+REQUIRED = """<form>
+<p>* indicates a required field</p>
+<div class="field"><label for="a">First Name<span class="asterisk">*</span></label><input id="a" value="Sam"></div>
+<div class="field"><label for="b">Last Name *</label><input id="b"></div>
+<div class="field"><label for="c">Middle name</label><input id="c"></div>
+<div class="field"><label for="d">Country</label><select id="d" aria-required="true"><option value="">Select...</option><option>US</option></select></div>
+<fieldset><legend>Do you need sponsorship? *</legend>
+  <label><input type="radio" name="s" value="y">Yes</label><label><input type="radio" name="s" value="n">No</label></fieldset>
+<div class="field"><label class="label required">Office</label>
+  <div class="select__control"><div class="select__single-value">New York</div><input role="combobox"></div></div>
+<div class="field"><label for="f">Resume *</label><input type="file" id="f"><span>Sam_Example_Resume.pdf</span></div>
+<div class="field"><label><input type="checkbox" id="g" required> I agree to the privacy notice</label></div>
+<div class="field" style="display:none"><label for="h">Hidden question *</label><input id="h"></div>
+<input type="text" name="hp_website" required style="position:absolute;left:-999px">
+</form>"""
+
+
+def test_required_check_lists_every_empty_required_question(chromium_page):
+    page = chromium_page
+    page.set_content(REQUIRED)
+    assert form.unanswered_required(page) == [
+        "Last Name", "Country", "Do you need sponsorship?", "I agree to the privacy notice"]
+    page.fill("#b", "Example")
+    page.select_option("#d", label="US")
+    page.check("input[value=n]")
+    page.check("#g")
+    assert form.unanswered_required(page) == []
+
+
+def test_required_check_fails_closed(monkeypatch):
+    class Broken:
+        def evaluate(self, js):
+            raise RuntimeError("page gone")
+    assert form.unanswered_required(Broken()) == ["(required-field check failed: RuntimeError)"]
+
+
+def test_upload_copy_is_named_from_the_profile(tmp_path):
+    src = tmp_path / "swe.pdf"
+    src.write_bytes(b"%PDF-1.4 fake")
+    prof = {"identity": {"first": "Sam", "last": "O'Example Lee"}}
+    dst = resume_file.upload_copy(src, tmp_path / "up", prof)
+    assert dst.name == "Sam_OExample-Lee_Resume.pdf" and dst.read_bytes() == src.read_bytes()
+    assert src.exists()
+
+
+def _docx(path, paras):
+    body = "".join(f"<w:p><w:r><w:t>{p}</w:t></w:r></w:p>" for p in paras)
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("word/document.xml", f'<w:document xmlns:w="x"><w:body>{body}</w:body></w:document>')
+
+
+def test_resume_text_from_a_matching_docx(tmp_path):
+    base = tmp_path / "base" / "swe.pdf"
+    base.parent.mkdir()
+    base.write_bytes(b"%PDF same bytes")
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "Sam_Resume_Backend.pdf").write_bytes(b"%PDF same bytes")
+    _docx(src / "Sam_Resume_Backend.docx", ["SAM EXAMPLE", "lantern-db: a key-value store &amp; more"])
+    (src / "Other.pdf").write_bytes(b"%PDF other")
+    _docx(src / "Other.docx", ["WRONG"])
+    assert resume_file.text(base, src) == "SAM EXAMPLE\nlantern-db: a key-value store & more"
+    (base.with_suffix(".txt")).write_text("sidecar wins")
+    assert resume_file.text(base, src) == "sidecar wins"
+    assert resume_file.text(tmp_path / "none.pdf", src) is None

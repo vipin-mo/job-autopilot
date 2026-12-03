@@ -1,10 +1,12 @@
 """Generic form reading/filling on a Playwright page (ATS-agnostic)."""
 import re
+from collections import Counter
 from pathlib import Path
 
 from . import config
 
 EXTRACT_JS = (Path(__file__).parent / "extract.js").read_text()
+REQUIRED_CHECK_JS = (Path(__file__).parent / "required_check.js").read_text()
 RESUME_RX = re.compile(r"resume|résumé|\bcv\b", re.I)
 CONFIRM_RX = re.compile(
     r"thank(s| you)( so much)? for (applying|your (application|interest))|application (has been |was )?"
@@ -33,10 +35,64 @@ def loc(page, fid):
     return page.locator(f'[data-jr-id="{fid}"]').first
 
 
-def read_fields(page):
+def _raw_fields(page):
     fields = page.evaluate(EXTRACT_JS)
     for f in fields:
         f["label"] = re.sub(r"\s*✱.*$", "", f["label"]).strip()
+    return fields
+
+
+def read_fields(page):
+    return _with_options(page, _raw_fields(page))
+
+
+def signature(f):
+    """What makes a question "the same one" across re-reads (ids are re-tagged)."""
+    return (f["kind"], re.sub(r"\s+", " ", f.get("label") or "").strip().lower())
+
+
+def new_fields(page, known):
+    """Questions on the page now that aren't in `known` (signatures of the
+    fields already handled, repeats counted): ones that appeared after an
+    answer (e.g. "Please identify your race" once Hispanic/Latino = No).
+    Files are left out. Re-reading re-tags every field, so only the returned
+    fields' ids are current."""
+    left = Counter(known)
+    out = []
+    for f in _raw_fields(page):
+        s = signature(f)
+        if left[s] > 0:
+            left[s] -= 1
+        elif f["kind"] != "file":
+            out.append(f)
+    return _with_options(page, out)
+
+
+MAX_FIELD_PASSES = 3
+
+
+def fill_new_fields(page, fields, ask, passes, max_passes=MAX_FIELD_PASSES):
+    """Questions that appear only after an answer (a "Please identify your
+    race" select that shows once Hispanic/Latino is answered): re-read the form, answer
+    (ask(fields) -> (answers, needs)) and fill the new ones, until none
+    appear, at most max_passes re-reads. Each pass is appended to `passes`;
+    returns the required fields that could not be filled."""
+    known = [signature(f) for f in fields]
+    unfilled = []
+    for n in range(1, max_passes + 1):
+        new = new_fields(page, known)
+        if not new:
+            break
+        print(f"  pass {n + 1}: {len(new)} new field(s) appeared: " + "; ".join(f["label"][:60] for f in new))
+        answers, needs = ask(new)
+        passes.append({"fields": new, "answers": answers, "needs": needs})
+        unfilled += fill_all(page, new, answers)
+        known += [signature(f) for f in new]
+    return unfilled
+
+
+def _with_options(page, fields):
+    for f in fields:
         if f["kind"] == "wd_select":
             f["options"] = wd_select_options(page, f["id"])
         if f["kind"] == "combobox":
@@ -315,6 +371,16 @@ def verify(page, f, value):
         return True
     except Exception:
         return False
+
+
+def unanswered_required(page):
+    """The final pre-submit check (required_check.js, independent of
+    extract.js): labels of required questions on the page with no value.
+    If the check itself fails, that counts as unanswered (fail closed)."""
+    try:
+        return [q["label"] or "(unlabelled required field)" for q in page.evaluate(REQUIRED_CHECK_JS)]
+    except Exception as e:  # noqa: BLE001
+        return [f"(required-field check failed: {type(e).__name__})"]
 
 
 def captcha_visible(page):

@@ -31,6 +31,8 @@ P = {
     "zip": _I.get("zip", ""), "country": _I.get("country", "United States"),
     "linkedin": _I.get("linkedin", ""), "github": _I.get("github", ""), "website": _I.get("website", ""),
     "current_company": PROF.get("current_company", ""),
+    # "current / most recent employer": your last full-time engineering job
+    "employer": PROF.get("most_recent_employer") or PROF.get("current_company", ""),
     "salary": _PREF.get("salary", ""), "start_date": _PREF.get("start_date", ""),
     "how_heard": _PREF.get("how_did_you_hear", "LinkedIn"), "skill": _PREF.get("default_skill", ""),
     "relocate": _PREF.get("willing_to_relocate", "Yes"), "willing": _PREF.get("willing_general", "Yes"),
@@ -40,6 +42,18 @@ P = {
     "relatives": _S.get("relatives_at_company", "No"), "prev_employed": _S.get("previously_employed", "No"),
 }
 EMPLOYMENT, EDUCATION = PROF.get("employment", []), PROF.get("educationEntries", [])
+_HS = PROF.get("education", {})
+LOCATIONS = _PREF.get("preferred_locations") or []
+# what a preferred location matches in an office list ("SF Bay Area" -> "Palo Alto, CA")
+LOCATION_WORDS = {
+    "sf bay area": ["san francisco", "bay area", "palo alto", "mountain view", "menlo park", "sunnyvale",
+                    "san jose", "santa clara", "san mateo", "redwood city", "oakland", "cupertino", "foster city"],
+    "new york": ["new york", "nyc", "manhattan", "brooklyn"],
+    "seattle": ["seattle", "bellevue", "redmond", "kirkland"],
+    "dallas": ["dallas", "plano", "irving", "fort worth", "richardson"],
+    "boston": ["boston", "cambridge", "somerville"],
+    "remote (us)": ["remote"],
+}
 
 
 class NeedsHuman:
@@ -237,7 +251,23 @@ RULES = [
     (r"linkedin", lambda f: P["linkedin"]),
     (r"github", lambda f: P["github"]),
     (r"website|portfolio|personal site", lambda f: P["website"]),
-    (r"current company|current employer", lambda f: P["current_company"]),
+    # current / most recent employer -> your full-time engineering job, unless
+    # the question wants the latest job of any kind (then the model decides)
+    (r"(job|role|position|work|employ\w*) of any kind|any (kind|type) of (job|work|employment)|"
+     r"including (part[- ]time|student|academic|tutoring)", lambda f: None),
+    (r"current (company|employer)|most recent (employer|company)|(where|who) have you (most )?recently worked|"
+     r"(current|previous|most recent|last) (or (previous|most recent|former) )?(employer|company)|"
+     r"who is your (current|previous|most recent) employer|where (do|did) you (currently |last )?work\b",
+     lambda f: P["employer"]),
+    (r"offer deadline|competing offers?|other (job )?offers|pending offers?|offers? with (a )?deadline",
+     lambda f: _S.get("offer_deadlines")),
+    (r"(name of (your )?|^)high school( name)?\s*$|high school (name|attended)|which high school",
+     lambda f: _filled("education.high_school_name", _HS.get("high_school_name"))),
+    (r"high school.{0,30}(graduat|year|date)|(year|date) of high school", 
+     lambda f: _filled("education.high_school_grad_year", _HS.get("high_school_grad_year"))),
+    (r"preferred (office |work |job )?locations?|(office|location) preferences?|which (office|location)s?\b|"
+     r"office locations?\b.{0,40}(prefer|work from|like)|prefer(red)? to work (from|in)",
+     lambda f: _locations(f)),
     # work authorization / sponsorship / residency
     # "authorized ... WITHOUT sponsorship" is the inverse of "do you need sponsorship"
     (r"without (requiring |needing |the need for |any )?(visa |employer |future )?sponsorship|"
@@ -287,6 +317,8 @@ RULES = [
     (r"today'?s date|date of signature|signature date|^date\b", lambda f: _today(f)),
 ]
 COMPILED = [(re.compile(rx, re.I), fn) for rx, fn in RULES]
+# textarea labels that still ask for one short profile fact
+SHORT_FACT_RX = re.compile(r"high school", re.I)
 
 
 def _notice(f):
@@ -302,6 +334,36 @@ def _schedule(f):
             if re.search(pat, o, re.I):
                 return o
     return None
+
+
+def _filled(path, v):
+    """A profile value, or "needs you" while it is still missing / a TODO_ placeholder."""
+    if v in (None, "") or (isinstance(v, str) and paths.PLACEHOLDER_RX.match(v)):
+        return NeedsHuman(f"profile.json {path} is not filled in yet")
+    return v
+
+
+def _location_words(pref):
+    return LOCATION_WORDS.get(pref.strip().lower()) or [re.sub(r"\s*\(.*\)\s*$", "", pref).strip().lower()]
+
+
+def _locations(f):
+    """Office / location preference from preferences.preferred_locations, in
+    that order: one choice -> the first preference the options offer;
+    checkboxes -> every offered preference, in your order; text -> the list."""
+    if not LOCATIONS:
+        return None
+    opts = f.get("options") or []
+    if not opts:
+        return ", ".join(LOCATIONS)
+    picked = []
+    for pref in LOCATIONS:
+        for o in opts:
+            if o not in picked and any(re.search(rf"\b{re.escape(w)}\b", o.lower()) for w in _location_words(pref)):
+                picked.append(o)
+    if not picked:
+        return None
+    return picked if f["kind"] == "checkbox_group" else picked[0]
 
 
 def _government(f):
@@ -387,7 +449,9 @@ def resolve(field, form_fields=(), company=""):
         return _shape(field, P["prev_employed"])
     # Essays are never table-answered: a keyword anywhere in a long prompt ("open
     # source") once put "LinkedIn" into a required 200-word essay.
-    if field.get("kind") == "textarea":
+    # (A short single-fact box such as "High School Name" is
+    # the exception.)
+    if field.get("kind") == "textarea" and not (len(label) <= 40 and SHORT_FACT_RX.search(label)):
         return None
     if GPA_RX.search(label) and field.get("kind") not in ("checkbox", "checkbox_group"):
         return _gpa(field, list(form_fields))
@@ -416,6 +480,10 @@ def _shape(field, val):
             return False
         return None  # a specific value (e.g. "Asian") can't map to a lone checkbox -> defer
     if kind == "checkbox_group":
+        if isinstance(val, list):
+            return [v for v in val if v in opts] or None
         picked = pick_option(str(val), opts)
         return [picked] if picked else None
+    if isinstance(val, list):
+        return None
     return str(val)

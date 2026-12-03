@@ -211,5 +211,14 @@
     g.label = legend ? textOf(legend) : questionFor(scope, g.options) || g.label;
     g.required = g.required || /\*/.test((scope && scope.parentElement && scope.parentElement.innerText || "").split("\n")[0]);
   }
+  // A question area (Ashby data-field-path, a fieldset, a Workday formField)
+  // whose first label is marked required makes its field required, whatever
+  // the control's own label says (radio options, linked comboboxes).
+  for (const f of fields) {
+    const el = document.querySelector(`[data-jr-id="${f.id}"]`);
+    const box = el && el.closest("[data-field-path], fieldset, [data-automation-id^='formField']");
+    const lab = box && box.querySelector("label, legend");
+    if (lab && labelRequired(lab)) f.required = true;
+  }
   return fields;
 }

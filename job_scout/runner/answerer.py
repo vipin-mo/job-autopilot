@@ -253,10 +253,20 @@ PRIVATE_PROFILE_KEYS = ("eeo",)
 PRIVATE_EDUCATION_KEYS = ("gpa", "gpa_scale")
 
 
+def _drop_placeholders(v):
+    """TODO_OWNER-style values you haven't filled in yet: the model must not
+    see (and type) them. Dict keys stay, the value becomes null."""
+    if isinstance(v, dict):
+        return {k: _drop_placeholders(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_drop_placeholders(x) for x in v]
+    return None if isinstance(v, str) and paths.PLACEHOLDER_RX.match(v) else v
+
+
 def _source_text(name):
     text = (paths.PROFILE_DIR / name).read_text()
     if name == "profile.json":
-        prof = json.loads(text)
+        prof = _drop_placeholders(json.loads(text))
         for k in PRIVATE_PROFILE_KEYS:
             prof.pop(k, None)
         for e in prof.get("educationEntries") or []:
@@ -275,12 +285,60 @@ def _sources():
 AI_POLICY_RX = re.compile(r"\bAI (policy|usage|use)\b|use of (AI|artificial intelligence)|generative AI.{0,40}(application|policy)", re.I)
 
 
-def answer(fields, posting_text, company, title):
+CHOICE_KINDS = ("select", "radio", "yesno", "wd_select", "combobox", "wd_multiselect")
+# a catch-all or placeholder option the model falls back on when it doesn't
+# know: on a required question that is a guess, not an answer
+GUESS_RX = re.compile(r"^\s*(other|other\W.*|select( one)?|please select.*|choose( one)?.*|-+|n/?a)\s*$", re.I)
+SOURCE_Q_RX = re.compile(r"how did you (hear|find|learn)|\bsource\b|referr|where did you (see|find|hear)", re.I)
+NOT_ON_RESUME_RX = re.compile(r"\bnot (on|in|listed on|included in|mentioned (on|in)) your (resume|résumé|cv)\b|"
+                              r"(isn.t|is not|aren.t|are not) on your (resume|résumé|cv)", re.I)
+
+
+def is_guess(f, val):
+    """A model pick of "Other" / "Select one" on a required choice field that
+    isn't a how-did-you-hear question."""
+    vals = val if isinstance(val, list) else [val]
+    return bool(f.get("required") and f["kind"] in CHOICE_KINDS + ("checkbox_group",)
+                and not SOURCE_Q_RX.search(f.get("label") or "")
+                and any(isinstance(v, str) and GUESS_RX.match(v) for v in vals))
+
+
+def cv_items():
+    """Project / coursework names in cv.md (sections 5 and 6: "### 5.4 Name
+    (ALIAS) — ..."), each with its alternative names."""
+    path = paths.PROFILE_DIR / "cv.md"
+    if not path.exists():
+        return []
+    items, on = [], False
+    for line in path.read_text().splitlines():
+        m = re.match(r"##\s+(\d+)\.", line)
+        if m:
+            on = m.group(1) in ("5", "6")
+            continue
+        h = re.match(r"###\s+(?:[\d.]+[a-z]?\.?\s+)?(.+?)(?:\s+[—–-]\s+|\s*✅|$)", line)
+        if on and h:
+            name = h.group(1).strip()
+            alts = [a for a in re.findall(r"\(([^)]+)\)", name) if len(a) <= 40]  # "(DAM)", not notes
+            base = re.sub(r"\s*\([^)]*\)", "", name).strip()
+            items.append([n for n in [base, *alts] if len(n) >= 3])
+    return items
+
+
+def on_resume_items(answer, resume_text):
+    """cv.md items the answer names that the uploaded résumé already shows."""
+    low_a, low_r = answer.lower(), resume_text.lower()
+    return [names[0] for names in cv_items()
+            if any(re.search(rf"\b{re.escape(n.lower())}\b", low_a) for n in names)
+            and any(re.search(rf"\b{re.escape(n.lower())}\b", low_r) for n in names)]
+
+
+def answer(fields, posting_text, company, title, resume_text=None):
     """fields: list from extract.js (minus files). Returns (answers_by_id, needs).
 
     Deterministic table first (stable fields, no model call); only the leftover
     fields go to the answer backend (managed endpoint or CLI), one per field,
-    résumé-grounded, value-only.
+    résumé-grounded, value-only. resume_text: the uploaded résumé's text, so
+    essays know what the employer already has.
     """
     answers, remaining, needs = {}, [], []
     for f in fields:
@@ -304,8 +362,14 @@ def answer(fields, posting_text, company, title):
                 needs.append({"id": f["id"], "question": f["label"],
                               "why": "employer has an AI-use policy for applications — write this yourself"})
             continue
+        not_on_resume = bool(NOT_ON_RESUME_RX.search(f.get("label") or ""))
+        if not_on_resume and not resume_text:
+            if f.get("required"):
+                needs.append({"id": f["id"], "question": f["label"],
+                              "why": "asks for something not on your résumé, and the uploaded résumé's text is unknown"})
+            continue
         try:
-            val = _ask_field(f, posting_text, company, title)
+            val = _ask_field(f, posting_text, company, title, resume_text)
         except Exception as e:  # noqa: BLE001 — backend hiccup shouldn't crash the run
             val = None
             if f.get("required"):
@@ -318,6 +382,17 @@ def answer(fields, posting_text, company, title):
                 needs.append({"id": f["id"], "question": f["label"],
                               "why": "model answer repeats a banned claim (see banned_claims_log.jsonl)"})
             continue
+        if val is not None and is_guess(f, val):
+            needs.append({"id": f["id"], "question": f["label"],
+                          "why": f"model picked the catch-all option {val!r}: a guess, answer it yourself"})
+            continue
+        if isinstance(val, str) and not_on_resume:
+            dup = on_resume_items(val, resume_text)
+            if dup:
+                if f.get("required"):
+                    needs.append({"id": f["id"], "question": f["label"],
+                                  "why": f"answer names {', '.join(dup)}, already on the uploaded résumé"})
+                continue
         if val is None:
             if f.get("required"):
                 needs.append({"id": f["id"], "question": f["label"], "why": "not answerable from résumé/profile"})
@@ -326,7 +401,7 @@ def answer(fields, posting_text, company, title):
     return answers, needs
 
 
-def _ask_field(f, posting_text, company, title):
+def _ask_field(f, posting_text, company, title, resume_text=None):
     """One hard field -> a clean form value, or None (-> needs you)."""
     opts = f.get("options") or []
     constraint = (f"Reply with EXACTLY one of these options, verbatim:\n{json.dumps(opts)}"
@@ -348,8 +423,18 @@ def _ask_field(f, posting_text, company, title):
         f"- Reply EXACTLY {NEEDS} only for a personal story the sources don't contain (e.g. a "
         "conflict/failure anecdote), an opinion on a contested topic, or a specific personal fact "
         "(legal/immigration status details, references, IDs) that is genuinely absent and can't be "
-        "reasonably inferred.\n\n"
-        f"<sources>\n{_sources()}\n</sources>\n\n"
+        "reasonably inferred.\n"
+        "- Office / location preferences (single choice, checkboxes, essays): follow profile.json "
+        "preferences.preferred_locations in that order (first = top choice); never put another first.\n"
+        "- \"Current / most recent employer\" means the most recent full-time engineering job "
+        "(profile.json most_recent_employer), not part-time, tutoring or academic roles, unless the "
+        "question asks for the most recent job of any kind.\n"
+        + ("- The employer already has the résumé in <uploaded_resume>. A question asking for something "
+           "NOT on the résumé must use only a project, course or fact from the sources that does not "
+           f"appear in <uploaded_resume>; if there is none, reply {NEEDS}. Other essays may use anything "
+           "in the sources.\n\n"
+           f"<uploaded_resume>\n{resume_text[:12000]}\n</uploaded_resume>\n\n" if resume_text else "\n")
+        + f"<sources>\n{_sources()}\n</sources>\n\n"
         f"<job company={json.dumps(company)} title={json.dumps(title)}>\n{posting_text[:8000]}\n</job>\n\n"
         f"Field label: {f['label']}\nField type: {f['kind']}\n{constraint}\nAnswer:")
     reply = answer_api.ask(prompt).strip()
