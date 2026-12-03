@@ -47,6 +47,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "job_scout"))
 from company_key import normalize, split_dba  # noqa: E402
+import paths  # noqa: E402
 from paths import DATA_DIR  # noqa: E402
 from sponsors import xlsx  # noqa: E402
 
@@ -507,6 +508,12 @@ def main():
     report(db, fails)
     print(f"\nwrote {args.out} ({db['_meta']['employers']:,} employers, "
           f"{args.out.stat().st_size / 2**20:.1f} MB)")
+    js = paths.jobsearch_dir()   # the daily task's sponsor list ($JOBSEARCH_DIR/h1b-sponsors.csv)
+    if js and js.is_dir() and args.out == OUT:
+        from sponsors import lookup
+        lookup._CACHE.clear()
+        n = lookup.export_csv(js / "h1b-sponsors.csv")
+        print(f"wrote h1b-sponsors.csv ({n:,} employers) in JOBSEARCH_DIR")
 
 
 if __name__ == "__main__":

@@ -22,6 +22,7 @@ approval.
                                    (merged match: [a]ll keeps the whole group, [m]ain only, [n]o)
   sponsor-confirm --all-unconfirmed  the same, for each flagged company in the queue + latest fetch; q quits
   everify COMPANY yes|no|unknown   record what you found at e-verify.gov (shown in review)
+  export-sponsors                  write $JOBSEARCH_DIR/h1b-sponsors.csv from data/sponsors.json (no rebuild)
   import-picks                     import the daily Gmail picks ($JOBSEARCH_DIR/jobs-tracker.csv; see picks.py)
   log-manual "COMPANY" "TITLE" [--url U] [--date D] [--via V]  a job you applied to yourself
   resume-set URL ai|ml|swe|cloud|fde   upload that base résumé for this job (essays read its text)
@@ -519,6 +520,17 @@ ROUTE_LABEL = {"inbox": "to screening (ATS posting)", "off_site": "off_site.md (
                "csv_skipped": "skipped in the tracker", "known": "already in job-autopilot"}
 
 
+def cmd_export_sponsors(_args):
+    import paths
+    js = paths.jobsearch_dir()
+    if not (js and js.is_dir()):
+        sys.exit("JOBSEARCH_DIR is not set in .env (or is not a folder)")
+    if sponsors.load_db() is None:
+        sys.exit("data/sponsors.json not built (bash scripts/build_sponsors.sh)")
+    n = sponsors.export_csv(js / "h1b-sponsors.csv")
+    print(f"wrote h1b-sponsors.csv: {n:,} employers")
+
+
 def cmd_import_picks(_args):
     try:
         done, _ = picks.import_picks()
@@ -594,6 +606,7 @@ def main():
     an.add_argument("value")
     an.set_defaults(fn=cmd_answer)
     sub.add_parser("import-picks").set_defaults(fn=cmd_import_picks)
+    sub.add_parser("export-sponsors").set_defaults(fn=cmd_export_sponsors)
     lm = sub.add_parser("log-manual")
     lm.add_argument("company")
     lm.add_argument("title")
