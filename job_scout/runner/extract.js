@@ -128,7 +128,14 @@
       f.options = [...el.options].filter((o) => o.value !== "").map((o) => clean(o.text));
       f.value = el.selectedIndex > 0 ? clean(el.options[el.selectedIndex].text) : "";
     }
-    if (kind === "checkbox") f.value = el.checked;
+    if (kind === "checkbox") {
+      f.value = el.checked;
+      // a lone box labelled only "Yes" / "I confirm": the question is the text above it
+      if (/^(yes|i confirm|confirm|i agree|agree|i understand)$/i.test(f.label)) {
+        const q = questionFor(el.parentElement, [f.label]);
+        if (q) f.label = `${q} — ${f.label}`;
+      }
+    }
     if (kind === "file") {
       const box = el.closest("div, section");
       f.autofill = !!(box && /autofill/i.test(textOf(box.parentElement || box)));
