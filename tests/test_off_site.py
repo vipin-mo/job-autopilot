@@ -100,3 +100,47 @@ def test_screening_reads_the_page_date():
     from job_scout.runner import answerer
     assert "posted_date" in answerer.ELIGIBILITY_SCHEMA["required"]
     assert "count back from <today>" in answerer.ELIGIBILITY_SYSTEM
+
+
+GH = {"company": "Globex Systems", "title": "SWE", "posted": "2026-11-20", "source": "tracker",
+      "dest": "https://www.globex.example/company/careers?gh_jid=6224936004"}
+
+
+def test_gh_jid_and_candidates():
+    assert off_site.gh_jid(GH["dest"]) == "6224936004"
+    assert off_site.gh_jid("https://www.globex.example/careers?gh_jid=abc") is None
+    assert off_site.board_candidates(GH, ["acme", "globexsys", "initech"]) == [
+        "globexsys", "globexsystems", "globex", "globex-systems"]
+    many = dict(GH, company="Globex Systems Labs", dest="https://careers.globexlabs.example/x?gh_jid=1")
+    got = off_site.board_candidates(many, ["globexsystemslabs", "globexlabs", "glob", "globex1", "globex2", "gx"])
+    assert len(got) == off_site.GH_MAX_TRIES and got[:2] == ["globexsystemslabs", "globexlabs"]
+
+
+def test_converted_only_on_an_exact_job_id():
+    calls = []
+
+    def get(url):
+        calls.append(url)
+        if "/globex/" in url:
+            return {"id": 6224936004, "title": "SWE"}
+        if "/globexsystems/" in url:
+            return {"id": 999}                 # a board, but not this job
+        raise off_site.urllib.error.HTTPError(url, 404, "nf", None, None)
+    store = {"s1": dict(GH), "s2": dict(GH, dest="https://www.initech.example/c?x=1")}
+    done = off_site.convert_gh(store, [], get, "2026-12-03")
+    assert [e["greenhouse_url"] for e in done] == ["https://job-boards.greenhouse.io/globex/jobs/6224936004"]
+    assert len(calls) <= off_site.GH_MAX_TRIES and calls[0].endswith("/globexsystems/jobs/6224936004")
+    assert off_site.convert_gh(store, [], get) == []          # tried once only
+    assert off_site.to_screen(store) == [{"company": "Globex Systems", "title": "SWE",
+                                          "url": "https://job-boards.greenhouse.io/globex/jobs/6224936004",
+                                          "posted": "2026-11-20", "source": "tracker", "red_flags": [],
+                                          "from_off_site": "s1"}]
+    store["s1"]["moved"] = "2026-12-04"
+    assert off_site.to_screen(store) == []
+    assert "6224936004" not in off_site.render(store)                          # left the off-site list
+
+
+def test_no_match_stays_off_site():
+    store = {"s1": dict(GH)}
+    off_site.convert_gh(store, [], lambda url: {"id": 1})
+    assert "greenhouse_url" not in store["s1"] and store["s1"]["gh_checked"]

@@ -551,6 +551,20 @@ def main():
     todo, link_counts = resolve_short_links(todo, known, screened, links)
     off_store = off_site.load()
     n_off_new = off_site.add([j for j in screened if j.get("short_link_error")], links, off_store)
+    # company-site links to a Greenhouse job (?gh_jid=): converted ones are
+    # screened like any board job, from the run after they were found
+    moved = []
+    for j in off_site.to_screen(off_store):
+        off_store[j["from_off_site"]]["moved"] = dt.date.today().isoformat()
+        why = ("manual-only company" if manual_only.is_manual_only(j["company"]) else
+               NEEDS_SPONSOR and defense.reason(j["company"], j["title"]) or
+               ("already queued" if norm_url(j["url"]) in known else None))
+        print(f"from off-site: {j['company']} — {j['title']} -> {j['url']}" + (f" (not screened: {why})" if why else ""))
+        if not why:
+            moved.append(j)
+    todo += moved
+    for e in off_site.convert_gh(off_store, config.paths.search_config().get("greenhouse_boards", [])):
+        print(f"gh_jid: {e['company']} — {e['title']} is {e['greenhouse_url']} (screened next run)")
     print(f"short links: {link_counts['resolved']} resolved, {link_counts['retry']} retry next run, "
           f"{link_counts['gave_up']} given up; defense/clearance skipped: {len(defense_skipped)}, "
           f"flagged {defense.FLAG}: {len(defense_flagged)}")

@@ -22,7 +22,10 @@ Stdlib only.
 import json
 import os
 import re
+import urllib.error
+import urllib.request
 from datetime import date
+from urllib.parse import parse_qs, urlsplit
 
 import ats_hosts
 import paths
@@ -163,7 +166,7 @@ def _cell(s):
 
 def render(store, lookup=None, today=None):
     memo = {}
-    rows = [(e, _sponsor(e, lookup, memo)) for e in store.values() if current(e, today)]
+    rows = [(e, _sponsor(e, lookup, memo)) for e in store.values() if current(e, today) and not e.get("moved")]
     rows.sort(key=lambda r: rank_key(r[0], r[1], today))
     gone = sum(1 for e in store.values() if closed(e))
     old = sum(1 for e in store.values() if not current(e, today)) - gone
@@ -185,3 +188,88 @@ def render(store, lookup=None, today=None):
             _cell(e.get("title")), _cell((posted(e) or "?") + (" (page)" if e.get("page_posted") else "")), _cell(e.get("host")), _cell(notes[:160]),
             f"[open]({url})" if url else ""]) + " |")
     return "\n".join(out) + "\n"
+
+
+# --- Greenhouse jobs shown on a company site (".../careers?gh_jid=123") ---
+GH_JOB_API = "https://boards-api.greenhouse.io/v1/boards/{}/jobs/{}"
+GH_MAX_TRIES = 5
+_UA = {"User-Agent": "Mozilla/5.0 (job-autopilot personal script)"}
+
+
+def gh_jid(url):
+    """The Greenhouse job id in a company-site link (?gh_jid=123), or None."""
+    try:
+        v = parse_qs(urlsplit(url or "").query).get("gh_jid", [""])[0]
+    except ValueError:
+        return None
+    return v if v.isdigit() else None
+
+
+def _slug(s):
+    return re.sub(r"[^a-z0-9]+", "", (s or "").lower())
+
+
+def board_candidates(entry, boards=()):
+    """Board names to try, at most GH_MAX_TRIES: your configured
+    greenhouse_boards that match the company or the site, then names derived
+    from the company ("Globex Systems" -> globexsystems, globex) and the host
+    (careers.globex.com -> globex)."""
+    company = entry.get("company", "")
+    words = [w for w in re.findall(r"[a-z0-9]+", company.lower()) if w not in ("inc", "llc", "the", "co", "corp")]
+    host = ats_hosts.hostname(entry.get("dest", ""))
+    labels = [x for x in host.split(".")[:-1] if x not in ("www", "careers", "jobs", "job", "boards", "apply")]
+    derived = [_slug(company), "".join(words), *(words[:1]), *labels, "-".join(words)]
+    keys = {_slug(company), "".join(words), *(words[:1]), *labels}
+    picked = [b for b in boards if _slug(b) in keys or any(_slug(b).startswith(k) for k in keys if len(k) >= 4)]
+    out = []
+    for c in picked + derived:
+        c = (c or "").strip("-").lower()
+        if c and re.fullmatch(r"[a-z0-9-]+", c) and c not in out:
+            out.append(c)
+    return out[:GH_MAX_TRIES]
+
+
+def _get_json(url, timeout=15):
+    with urllib.request.urlopen(urllib.request.Request(url, headers=_UA), timeout=timeout) as r:
+        return json.load(r)
+
+
+def find_greenhouse(entry, boards=(), get=None):
+    """The job's own Greenhouse posting URL, only if a candidate board's API
+    lists exactly this job id; else None. At most GH_MAX_TRIES requests."""
+    jid = gh_jid(entry.get("dest", ""))
+    if not jid:
+        return None
+    get = get or _get_json
+    for slug in board_candidates(entry, boards):
+        try:
+            job = get(GH_JOB_API.format(slug, jid))
+        except (urllib.error.URLError, ValueError, OSError):
+            continue
+        if str((job or {}).get("id")) == jid:
+            url = f"https://job-boards.greenhouse.io/{slug}/jobs/{jid}"
+            return url if ats_hosts.ats_for(url) == "greenhouse" else None
+    return None
+
+
+def convert_gh(store, boards=(), get=None, today=None):
+    """Try each not-yet-tried gh_jid entry once; a match is stored as
+    "greenhouse_url" and screened by the next discover run (to_screen)."""
+    done = []
+    for e in store.values():
+        if not gh_jid(e.get("dest", "")) or e.get("gh_checked"):
+            continue
+        e["gh_checked"] = today or date.today().isoformat()
+        url = find_greenhouse(e, boards, get)
+        if url:
+            e["greenhouse_url"] = url
+            done.append(e)
+    return done
+
+
+def to_screen(store):
+    """Converted jobs not yet handed to screening: normal job dicts."""
+    return [{"company": e["company"], "title": e["title"], "url": e["greenhouse_url"],
+             "posted": e.get("posted", ""), "source": e.get("source") or "tracker",
+             "red_flags": [], "from_off_site": key}
+            for key, e in store.items() if e.get("greenhouse_url") and not e.get("moved")]
