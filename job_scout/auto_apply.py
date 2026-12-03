@@ -25,6 +25,9 @@ approval.
   resume-set URL ai|ml|swe|cloud|fde   upload that base résumé for this job (essays read its text)
   answer URL "LABEL PART" "VALUE"  this job's answer for any field whose label contains LABEL PART
                                    (used before the profile table and the model; banned claims still checked)
+  pin URL [--run RUN] [--only "LABEL PART"]  lock in the model-written answers (essays, free text,
+                                   chosen options, blanks, cover letter) of the job's latest dry run (or
+                                   runs/RUN); a live run uses only pinned answers for those fields
 
 "Numbers" are positions in the current `review` output.  Stdlib only.
 """
@@ -494,6 +497,20 @@ def cmd_answer(args):
     print(f"{j['company']} — {j['title']}: fields containing {args.label!r} -> {args.value!r} (saved in {path})")
 
 
+def cmd_pin(args):
+    j = _known_job(args.url)
+    try:
+        run, pinned = job_choices.pin(j, args.run, args.only)
+    except FileNotFoundError as e:
+        sys.exit(str(e))
+    print(f"{j['company']} — {j['title']}: pinned {len(pinned)} answer(s) from {run.name} "
+          f"(saved in {job_choices.overrides_path(j['url'])})")
+    for label, value in pinned:
+        v = "(leave blank)" if value == "" else value if not isinstance(value, str) or len(value) < 90 \
+            else value[:87] + "..."
+        print(f"  {label[:70]!r}: {v!r}" if not isinstance(v, str) or not v.startswith("(") else f"  {label[:70]!r}: {v}")
+
+
 def cmd_everify(args):
     sponsors.set_everify(args.company, args.value)
     print(f"E-Verify for {args.company}: {args.value} (saved in {sponsors.overrides_path()})")
@@ -544,6 +561,11 @@ def main():
     an.add_argument("label", help="part of the field's label (any case)")
     an.add_argument("value")
     an.set_defaults(fn=cmd_answer)
+    pn = sub.add_parser("pin")
+    pn.add_argument("url")
+    pn.add_argument("--run", help="a runs/ folder name (default: the job's latest run)")
+    pn.add_argument("--only", help="pin only fields whose label contains this")
+    pn.set_defaults(fn=cmd_pin)
     args = p.parse_args()
     args.fn(args)
 

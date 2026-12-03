@@ -57,8 +57,8 @@ def test_override_file_per_job():
     p = job_choices.set_answer(URL, "Year of graduation", "2026", "2026-12-03")
     job_choices.set_answer(URL, "year of GRADUATION", "2027")             # same label: replaced
     job_choices.set_answer(URL, "Pronouns", "he/him")
-    assert job_choices.answers_for("https://jobs.ashbyhq.com/globex/1234") == [
-        ("year of GRADUATION", "2027"), ("Pronouns", "he/him")]
+    assert [(a["label"], a["value"], a["exact"]) for a in job_choices.answers_for("https://jobs.ashbyhq.com/globex/1234")] == [
+        ("year of GRADUATION", "2027", False), ("Pronouns", "he/him", False)]
     assert p.parent == job_choices.OVERRIDES_DIR and p.suffix == ".json"
     assert job_choices.answers_for("https://jobs.ashbyhq.com/other/1") == []
 
