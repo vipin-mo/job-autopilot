@@ -89,3 +89,42 @@ def test_placeholders_never_reach_the_model():
     prof = {"a": "TODO_OWNER", "b": ["x", "TODO_OWNER"], "c": {"d": "TODO_OWNER", "e": "ok"}, "f": "see TODO_OWNER"}
     assert answerer._drop_placeholders(prof) == {"a": None, "b": ["x", None], "c": {"d": None, "e": "ok"},
                                                  "f": "see TODO_OWNER"}
+
+
+LOC_A = ("Bay Area is my top choice, followed by New York and Seattle. I'm willing to relocate anywhere "
+         "in the US, and hybrid and on-site work are both fine.")
+LOC_B = ("Bay Area is my top choice, followed by New York and Seattle. I'm willing to relocate anywhere "
+         "in the US, and both hybrid and on-site work are fine.")
+
+
+def T(fid, label, required):
+    return {"id": fid, "label": label, "kind": "textarea", "options": [], "required": required}
+
+
+def test_optional_repeat_of_an_earlier_answer_is_left_blank(monkeypatch):
+    replies = iter([LOC_A, LOC_B, "I like building query engines and storage systems for analytics teams."])
+    monkeypatch.setattr(answerer, "_ask_field", lambda *a, **k: next(replies))
+    monkeypatch.setattr(answerer, "is_essay", lambda f, v: False)          # no fact check in this test
+    fields = [T("a", "Other preferred locations and context", True),
+              T("b", "Provide any further context on preference.", False),
+              T("c", "Anything else we should know?", False)]
+    answers, needs = answerer.answer(fields, "posting", "Globex", "SWE", job={})
+    assert set(answers) == {"a", "c"} and needs == []
+
+
+def test_a_required_repeat_is_kept_and_the_log_spans_passes(monkeypatch):
+    monkeypatch.setattr(answerer, "is_essay", lambda f, v: False)
+    job = {}
+    monkeypatch.setattr(answerer, "_ask_field", lambda *a, **k: LOC_A)
+    answerer.answer([T("a", "Location context", False)], "p", "Globex", "SWE", job=job)
+    monkeypatch.setattr(answerer, "_ask_field", lambda *a, **k: LOC_B)
+    answers, _ = answerer.answer([T("b", "Location context (required)", True)], "p", "Globex", "SWE", job=job)
+    assert "b" in answers                                                   # required: always kept
+    answers, _ = answerer.answer([T("c", "More context", False)], "p", "Globex", "SWE", job=job)
+    assert answers == {}                                                    # later pass, optional: blank
+
+
+def test_repeats_needs_real_overlap():
+    assert answerer.repeats(LOC_B, [LOC_A])
+    assert not answerer.repeats("I want to work on databases and query execution engines.", [LOC_A])
+    assert not answerer.repeats("Yes", ["Yes"])                             # too short to judge
