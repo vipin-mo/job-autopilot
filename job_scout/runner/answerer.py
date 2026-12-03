@@ -317,6 +317,45 @@ NOT_ON_RESUME_RX = re.compile(r"\bnot (on|in|listed on|included in|mentioned (on
                               r"(isn.t|is not|aren.t|are not) on your (resume|résumé|cv)", re.I)
 
 
+# Visa / immigration wording in free text: only in answers to questions about
+# work authorization. (OPT / CPT / EAD only in capitals: "opt in" is not OPT.)
+VISA_RX = re.compile(r"\b(visas?|sponsor(ship|ed|ing|s)?|immigration|immigrant|work permits?|"
+                     r"work authori[sz]ation|green card|h-?1b|f-?1|stem opt|e-?verify|i-?983)\b|"
+                     r"(?-i:\b(OPT|CPT|EAD)\b)", re.I)
+WORK_AUTH_Q_RX = re.compile(r"authori[sz]|sponsor|visa|immigration|work permit|legally (able|eligible)|"
+                            r"right to work|citizenship|work status|\bopt\b|\bcpt\b", re.I)
+AVAILABILITY_Q_RX = re.compile(r"availab|start date|when (can|could|would) you start|earliest start|"
+                               r"additional information|anything else", re.I)
+AVAILABILITY_SECTION = "Earliest start date"   # notes.md section with the exact sentence(s) allowed there
+
+
+def _sentences(text):
+    return [x.strip() for x in re.split(r"(?<=[.!?])\s+(?=[A-Z0-9\"(])", text or "") if x.strip()]
+
+
+def availability_sentences():
+    """The exact sentence(s) of notes.md "## Earliest start date" (bullets and all)."""
+    path = paths.PROFILE_DIR / "notes.md"
+    if not path.exists():
+        return []
+    m = re.search(rf"^##\s+{re.escape(AVAILABILITY_SECTION)}\s*\n(.*?)(?=^##\s|\Z)", path.read_text(), re.M | re.S)
+    body = re.sub(r"^\s*[-*]\s+", "", m.group(1), flags=re.M) if m else ""
+    return [x for line in body.splitlines() for x in _sentences(line)]
+
+
+def visa_problem(f, text):
+    """Why a model-written answer may not be typed because it mentions visa /
+    OPT / immigration status, or None. Questions about work authorization may;
+    availability / start date / "additional information" questions may use only
+    the exact availability sentence from notes.md."""
+    label = f.get("label") or ""
+    if not isinstance(text, str) or WORK_AUTH_Q_RX.search(label):
+        return None
+    allowed = {re.sub(r"\s+", " ", x) for x in availability_sentences()} if AVAILABILITY_Q_RX.search(label) else set()
+    bad = [x for x in _sentences(text) if VISA_RX.search(x) and re.sub(r"\s+", " ", x) not in allowed]
+    return f"mentions visa / immigration status: {bad[0][:120]!r}" if bad else None
+
+
 def is_guess(f, val):
     """A model pick of "Other" / "Select one" on a required choice field that
     isn't a how-did-you-hear question."""
@@ -448,6 +487,11 @@ def answer(fields, posting_text, company, title, resume_text=None, job=None):
                 needs.append({"id": f["id"], "question": f["label"],
                               "why": "model answer repeats a banned claim (see banned_claims_log.jsonl)"})
             continue
+        visa = visa_problem(f, val) if f["kind"] in ("text", "textarea") else None
+        if visa:
+            if f.get("required"):
+                needs.append({"id": f["id"], "question": f["label"], "why": visa})
+            continue
         if val is not None and is_guess(f, val):
             needs.append({"id": f["id"], "question": f["label"],
                           "why": f"model picked the catch-all option {val!r}: a guess, answer it yourself"})
@@ -490,6 +534,10 @@ def _ask_field(f, posting_text, company, title, resume_text=None):
         "conflict/failure anecdote), an opinion on a contested topic, or a specific personal fact "
         "(legal/immigration status details, references, IDs) that is genuinely absent and can't be "
         "reasonably inferred.\n"
+        "- Never mention visa, OPT, CPT, EAD, H-1B, sponsorship or immigration status unless the field "
+        "asks about work authorization. For availability / start date / \"additional information\" "
+        "fields you may use only this exact sentence from notes.md, unchanged: "
+        + (" ".join(availability_sentences()) or "(none)") + "\n"
         "- Office / location preferences (single choice, checkboxes, essays): follow profile.json "
         "preferences.preferred_locations in that order (first = top choice); never put another first.\n"
         "- \"Current / most recent employer\" means the most recent full-time engineering job "
@@ -570,6 +618,7 @@ def cover_letter(posting_text, company, title):
         "something concrete the posting says the team does.\n"
         "- Never invent experience, metrics, feelings, or contact with the company. No flattery "
         "filler, no placeholders like [Company].\n"
+        "- Never mention visa, OPT, sponsorship or immigration status.\n"
         "- Reply with ONLY the letter text.\n\n"
         f"<sources>\n{_sources()}\n</sources>\n\n"
         f"<job company={json.dumps(company)} title={json.dumps(title)}>\n{posting_text[:8000]}\n</job>\n")
@@ -578,5 +627,7 @@ def cover_letter(posting_text, company, title):
             or re.search(r"\b(wait|hmm|on second thought)\b\s*[—,:-]", text, re.I)):
         return None
     if banned_claims.check(text, "cover letter", "cover letter rejected", company=company, title=title):
+        return None
+    if visa_problem({"label": "cover letter"}, text):   # never visa / immigration wording in a letter
         return None
     return text
