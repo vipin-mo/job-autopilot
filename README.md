@@ -115,6 +115,7 @@ bash deploy/setup.sh            # venv, Playwright Chromium, .env, profile/ from
    .venv/bin/python job_scout/auto_apply.py review               # numbered list of queued jobs
    .venv/bin/python job_scout/auto_apply.py approve 1 3 5-7      # approve some
    .venv/bin/python -m job_scout.runner.run --dry-run            # fill forms, never submit
+   .venv/bin/python -m job_scout.runner.run --url URL --handoff  # fill one form; YOU solve the CAPTCHA and click Submit
    ```
 
    Look at the screenshots and `*-answers.json` files in `runs/<timestamp>/`.
@@ -377,6 +378,7 @@ flags: `approve --top` skips them, but you can still approve by number.
 | `MAX_POSTING_AGE_DAYS_BOARDS` | `60` | Same for your own Greenhouse/Ashby/Lever boards |
 | `RUNNER_MAX_LOAD_FAILS` | `3` | Runs a posting's page may fail to load before it goes to `data/needs_you.md` |
 | `SHORT_LINK_MAX_FAILS` | `3` | Runs a tracker short link may fail to resolve before it goes to `data/needs_you.md` |
+| `RUNNER_HANDOFF_WAIT` | `900` | `--handoff`: seconds the runner waits for you to submit (confirmation -> submitted; a submit sent but no confirmation -> unverified; nothing sent -> blocked) |
 | `OFF_SITE_SCREEN_MAX` | `10` | Off-site jobs (hosts in `off_site_hosts`) fit-scored per run, read-only |
 | `RUNNER_AUTO_APPROVE_DISCOVERED` | `0` | `1` = approve what passes screening automatically (never a job with a gating flag) |
 | `SPONSOR_POLICY` | `balanced` | `strict`: skip no-record and `deny` companies; `balanced`: skip `deny`, flag no-record ones `no_h1b_history`; `off`: info only |
