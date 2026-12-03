@@ -378,17 +378,23 @@ def _language(f):
     named = [x for x in LANGUAGES if re.search(rf"\b{re.escape(x['name'])}\b", label, re.I)]
     if len(named) == 1 and re.search(r"level|proficien|fluen|how well|rate", label, re.I):
         lv = named[0].get("level")
-        if not lv or (isinstance(lv, str) and paths.PLACEHOLDER_RX.match(lv)):
+        levels = [x for x in (lv if isinstance(lv, list) else [lv]) if isinstance(x, str) and x.strip()]
+        if not levels or any(paths.PLACEHOLDER_RX.match(x) for x in levels):
             return NeedsHuman(f"profile.json languages: no level for {named[0]['name']} yet")
-        want = _level_rank(lv)
         if not opts:
-            return lv
+            return levels[0]
         ranked = [(o, _level_rank(o)) for o in opts]
-        ranked = [(o, r) for o, r in ranked if r is not None]
-        if want is None or not ranked:
-            return NeedsHuman(f"{named[0]['name']} level {lv!r}: no matching option")
-        o, r = min(ranked, key=lambda x: (abs(x[1] - want), x[1]))
-        return o if abs(r - want) <= 1 else NeedsHuman(f"{named[0]['name']} level {lv!r}: no close option")
+        for want in levels:   # your level names, best first: that option, or one at the same level
+            hit = next((o for o in opts if re.match(rf"\s*{re.escape(want)}\b", o, re.I)), None) or \
+                next((o for o, r in ranked if r is not None and r == _level_rank(want)), None)
+            if hit:
+                return hit
+        want = _level_rank(levels[0])
+        near = [(o, r) for o, r in ranked if r is not None]
+        if want is None or not near:
+            return NeedsHuman(f"{named[0]['name']} level {levels}: no matching option")
+        o, r = min(near, key=lambda x: (abs(x[1] - want), x[1]))
+        return o if abs(r - want) <= 1 else NeedsHuman(f"{named[0]['name']} level {levels}: no close option")
     if f["kind"] == "checkbox_group" and opts:
         picked = [o for o in opts if any(re.match(rf"\s*{re.escape(x['name'])}\b", o, re.I) for x in LANGUAGES)]
         return picked or None

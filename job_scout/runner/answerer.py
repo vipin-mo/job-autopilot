@@ -400,6 +400,35 @@ def on_resume_items(answer, resume_text):
             and any(re.search(rf"\b{re.escape(n.lower())}\b", low_r) for n in names)]
 
 
+REPEAT_MIN = 0.75   # word-level similarity at which two answers say the same thing
+
+
+def _words(text):
+    return re.findall(r"[a-z0-9]+", (text or "").lower())
+
+
+def repeats(text, earlier):
+    """True if text says what one of the earlier answers already said."""
+    w = _words(text)
+    return len(w) >= 5 and any(
+        difflib.SequenceMatcher(None, w, _words(e), autojunk=False).ratio() >= REPEAT_MIN for e in earlier)
+
+
+def drop_repeats(fields, answers, log):
+    """An OPTIONAL free-text field whose answer repeats an earlier answer on
+    the same form (log: this application's free-text answers, across passes
+    and Workday steps) is left blank. Required fields are always kept."""
+    for f in fields:
+        a = answers.get(f["id"])
+        if not a or f["kind"] not in ("text", "textarea") or not isinstance(a["value"], str):
+            continue
+        if not f.get("required") and repeats(a["value"], log):
+            del answers[f["id"]]
+            print(f"  left blank (optional) {f['label'][:60]!r}: repeats an earlier answer on this form")
+            continue
+        log.append(a["value"])
+
+
 def override_for(f, pinned, company="", title=""):
     """This field's per-job override (auto_apply.py answer), checked like any
     answer: ("answer", value), ("needs", why), or None if none applies."""
@@ -481,6 +510,7 @@ def answer(fields, posting_text, company, title, resume_text=None, job=None):
             needs.append({"id": f["id"], "question": f["label"], "why": val, **extra})
         elif kind == "needs":
             print(f"  left blank (optional) {f['label'][:60]!r}: {val[:160]}")
+    drop_repeats(fields, answers, job.setdefault("text_log", []) if job is not None else [])
     return answers, needs
 
 
