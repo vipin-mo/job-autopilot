@@ -113,7 +113,18 @@ def ineligible_reason(job, posting_text):
     e = answerer.eligibility(posting_text, job["company"], job["title"])
     if e.get("page_error") and not form.looks_like_outage(posting_text):
         e["page_error"] = False  # healthy posting the model mis-flagged
-    return gate(e)
+    job["eligibility"] = e   # the answer table uses the posted pay range (salary questions)
+    return gate(e, cap_exempt=cap_exempt(job))
+
+
+def cap_exempt(job):
+    """True if the sponsor lookup labels the employer cap_exempt_maybe."""
+    if job.get("cap_exempt_maybe"):
+        return True
+    try:
+        return bool(sponsors.lookup(sponsors.name_for(job)).get("cap_exempt_maybe"))
+    except Exception:  # noqa: BLE001 — no sponsors.json: the usual pay rule
+        return False
 
 
 EXP_CAP_FLAG = "exp_cap_exceeded"
@@ -172,14 +183,22 @@ def experience_minimum(e, cap=None):
     return f"requires {need:g}+ years of experience (your cap is {cap:g})" + (f': "{quote[:150]}"' if quote else "")
 
 
-def gate(e):
+PAY_FLAG = "pay_below_min"
+
+
+def gate(e, cap_exempt=False):
     """Your rules over an eligibility() result: None = apply,
-    "CLOSED" = posting gone, else the human-readable reason to skip."""
+    "CLOSED" = posting gone, else the human-readable reason to skip.
+    cap_exempt (sponsor lookup cap_exempt_maybe): RUNNER_MIN_PAY doesn't
+    apply; low or unstated pay only adds the pay_below_min flag."""
     if e.get("page_error"):
         return "PAGE_ERROR"
     if not e.get("posting_available", True):
         return "CLOSED"
     pay = e["pay_max_annual_usd"]
+    pay_ok = pay is None and config.ALLOW_UNKNOWN_PAY or pay is not None and pay > config.MIN_PAY
+    if cap_exempt and not pay_ok:
+        e["red_flags"] = sorted(set((e.get("red_flags") or []) + [PAY_FLAG]))
     cap_why = experience_cap(e)
     min_why = experience_minimum(e)
     why = [r for ok, r in (
@@ -191,7 +210,7 @@ def gate(e):
         (not (NOT_US_PERSON and e.get("requires_us_person")),
          "posting requires a U.S. person (citizen / green card / ITAR-EAR export control)"),
         (not (NEEDS_SPONSOR and e["explicitly_no_sponsorship"]), "posting says no visa sponsorship"),
-        (pay is None and config.ALLOW_UNKNOWN_PAY or pay is not None and pay > config.MIN_PAY,
+        (pay_ok or cap_exempt,
          f"pay {'not stated' if pay is None else f'tops out at ${pay:,.0f}'} (need > ${config.MIN_PAY:,})"),
     ) if not ok]
     return f"{'; '.join(why)} — {e['evidence'][:200]}" if why else None
@@ -332,7 +351,7 @@ def apply_one(page, job, run_dir, dry):
 
     posting = form.page_text(page)
     ask = lambda fs: answerer.answer(fs, posting, job["company"], job["title"],  # noqa: E731
-                                     resume_text=job.get("resume_text"))
+                                     resume_text=job.get("resume_text"), job=job)
     answers, needs = ask(fields)
     passes = [{"fields": fields, "answers": answers, "needs": needs}]
     save = lambda: (run_dir / f"{job['slug']}-answers.json").write_text(json.dumps(  # noqa: E731

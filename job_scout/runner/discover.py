@@ -138,6 +138,7 @@ def sponsor_check(jobs, policy=None, lookup=None):
         r = memo[c]
         j["sponsor_tier"], j["sponsor_evidence"] = r["tier"], r["evidence"]
         j["sponsor_match"] = {"name": r["matched_name"], "how": r["match"], "confidence": r["confidence"]}
+        j["cap_exempt_maybe"] = bool(r.get("cap_exempt_maybe"))
         action = sponsors.gate(r, policy)
         if action == "skip":
             skipped.append((j, f"H1B:{r['tier']} (SPONSOR_POLICY={policy})"))
@@ -215,7 +216,7 @@ def screen(page, j, failures):
         return None
     if e.get("page_error") and not form.looks_like_outage(txt):
         e["page_error"] = False
-    why = gate(e)
+    why = gate(e, cap_exempt=j.get("cap_exempt_maybe", False))
     if why == "PAGE_ERROR":  # outage page
         return _load_failed(j, failures, "page error / outage")
     failures.loaded(j)
@@ -380,6 +381,7 @@ def queue_entry(j, e):
         "score": e["fit_score"], "h1b_sponsorship": j.get("h1b_sponsorship", "unknown"),
         "sponsor_tier": j.get("sponsor_tier"), "sponsor_evidence": j.get("sponsor_evidence"),
         "sponsor_match": j.get("sponsor_match"),
+        **({"cap_exempt_maybe": True} if j.get("cap_exempt_maybe") else {}),
         "red_flags": sorted(set((j.get("red_flags") or []) + e["red_flags"])),
         "source": j.get("source", ""), "url": j["url"],
         **({"short_url": j["short_url"]} if j.get("short_url") else {}),
@@ -420,7 +422,7 @@ def url_verdict(j, txt, eligibility=None, lookup=None, policy=None):
     e = eligibility(txt, j["company"], j["title"])
     if e.get("page_error") and not form.looks_like_outage(txt):
         e["page_error"] = False
-    why = gate(e)
+    why = gate(e, cap_exempt=j.get("cap_exempt_maybe", False))
     if why is None and e["fit_score"] < MIN_SCORE:
         why = f"fit score {e['fit_score']} < {MIN_SCORE}"
     rep["eligibility"], rep["gate"] = e, why

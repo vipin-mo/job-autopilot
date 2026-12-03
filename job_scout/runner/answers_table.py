@@ -304,7 +304,7 @@ RULES = [
      r"able to work onsite|work onsite|work in (our|the) .*office|in[- ]?office|"
      r"days per week in|commute to", lambda f: P["willing"]),
     (r"desired (annual |base )?salary|salary (expectation|requirement)|compensation expectation|"
-     r"expected (salary|compensation)", lambda f: P["salary"]),
+     r"expected (salary|compensation)", lambda f: _salary(f)),
     # employed by a government / the military / a state-owned or publicly funded
     # body: a judgment call (is a university job "publicly funded"?), so only
     # your standing answer is used. Before the veteran rule ("military").
@@ -392,6 +392,48 @@ def _language(f):
         picked = [o for o in opts if any(re.match(rf"\s*{re.escape(x['name'])}\b", o, re.I) for x in LANGUAGES)]
         return picked or None
     return None
+
+
+def _num(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and x > 0
+
+
+def salary_answer(ctx=None):
+    """The posting's range -> its bottom (even below preferences.salary);
+    no range stated -> preferences.salary."""
+    ctx = CTX if ctx is None else ctx
+    lo, hi = ctx.get("pay_min"), ctx.get("pay_max")
+    if _num(lo) and _num(hi) and lo < hi:
+        return str(int(round(lo)))
+    return P["salary"]
+
+
+_MONEY = re.compile(r"\$?\s*(\d[\d,]*(?:\.\d+)?)\s*([kK])?")
+
+
+def _amounts(text):
+    out = []
+    for m in _MONEY.finditer(text or ""):
+        n = float(m.group(1).replace(",", ""))
+        out.append(n * 1000 if m.group(2) or n < 1000 else n)
+    return out
+
+
+def _salary(f):
+    want = salary_answer()
+    opts = f.get("options") or []
+    if not opts or not str(want).isdigit():
+        return want
+    v = float(want)
+    for o in opts:  # a bucket list ("$120,000 - $140,000", "150k+")
+        nums = _amounts(o)
+        if len(nums) >= 2 and nums[0] <= v <= nums[1]:
+            return o
+        if len(nums) == 1 and re.search(r"\+|or more|and above|over", o, re.I) and v >= nums[0]:
+            return o
+        if len(nums) == 1 and re.search(r"under|less than|below|up to", o, re.I) and v < nums[0]:
+            return o
+    return NeedsHuman(f"salary {want}: no matching option")
 
 
 def _filled(path, v):
@@ -495,10 +537,16 @@ def _today(f):
     return f"{d:%m/%d/%Y}"
 
 
-def resolve(field, form_fields=(), company=""):
+CTX = {}   # the job being answered (answerer.table_context), set by resolve()
+
+
+def resolve(field, form_fields=(), company="", ctx=None):
     """Deterministic value for `field`, or None to defer to the model.
     form_fields: every field on the page (GPA questions look for a separate
-    scale field). company: the employer, for "Have you worked at <company>?"."""
+    scale field). company: the employer, for "Have you worked at <company>?".
+    ctx: facts about this job (posted pay range, where it was found)."""
+    CTX.clear()
+    CTX.update(ctx or {})
     label = (field.get("label") or "").strip()
     if not label:
         return None

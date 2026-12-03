@@ -366,7 +366,7 @@ flags: `approve --top` skips them, but you can still approve by number.
 | `RUNNER_SCREEN_MODEL` | `claude-sonnet-5-5` | Model for eligibility screening (one call per posting) |
 | `RUNNER_EFFORT` | `medium` | API effort level |
 | `JOB_DAILY_CAP` | `10` | Max submissions per day |
-| `RUNNER_MIN_PAY` | `120000` | Skip postings whose stated pay tops out at or below this |
+| `RUNNER_MIN_PAY` | `100000` | Skip postings whose stated pay tops out at or below this (not cap_exempt_maybe employers: those are kept, flagged pay_below_min) |
 | `RUNNER_ALLOW_UNKNOWN_PAY` | `1` | Apply when no pay is stated |
 | `RUNNER_MIN_SCORE` | `40` | Minimum fit score to queue |
 | `RUNNER_DISCOVER_MAX` | `60` | Postings screened per pass |
