@@ -543,6 +543,7 @@ def main():
     if not config.RESUME.exists():
         sys.exit(f"résumé not found: {config.RESUME} (set resume_pdf in profile.json)")
     answerer.assert_sandboxed()
+    picks.sync_master(dry=args.dry_run)   # your master -> $JOBSEARCH_DIR (warns on a conflict, never stops)
     recover_inflight(args.dry_run)
     if config.AUTO_APPROVE_TOP and not args.dry_run:
         subprocess.run(AUTO_APPLY + ["approve", "--top", str(config.AUTO_APPROVE_TOP)], check=False,

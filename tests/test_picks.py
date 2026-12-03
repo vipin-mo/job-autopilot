@@ -208,3 +208,43 @@ def test_export_is_atomic(folder, monkeypatch):
 def test_no_folder_no_export(folder, monkeypatch):
     monkeypatch.setattr(picks.paths, "jobsearch_dir", lambda: None)
     assert picks.export_status(quiet=True) is None
+
+
+@pytest.fixture
+def master(folder, tmp_path, monkeypatch):
+    monkeypatch.setattr(picks, "SYNC_STATE", folder.data / "master_sync.json")
+    src = tmp_path / "resumes" / "master-career-bank.md"
+    src.parent.mkdir()
+    src.write_text("v1 master\n")
+    return src
+
+
+def sync(folder, master, dry=False):
+    return picks.sync_master(folder.root, dry=dry, source=master, init_sha=picks._sha(master))
+
+
+def test_master_copied_then_in_sync(folder, master):
+    assert sync(folder, master) == "copied"
+    assert (folder.root / "master-career-bank.md").read_text() == "v1 master\n"
+    assert sync(folder, master) == "in_sync"
+    master.write_text("v2 master\n")                                   # you edit your master
+    assert sync(folder, master) == "copied" and (folder.root / "master-career-bank.md").read_text() == "v2 master\n"
+
+
+def test_an_edited_copy_is_a_conflict_not_a_stop(folder, master, capsys):
+    sync(folder, master)
+    (folder.root / "master-career-bank.md").write_text("someone edited the copy\n")
+    master.write_text("v2 master\n")
+    assert sync(folder, master) == "conflict"                          # returns: the run goes on
+    assert (folder.root / "master-career-bank.md").read_text() == "someone edited the copy\n"   # not overwritten
+    note = (folder.root / "MASTER_CONFLICT.md").read_text()
+    assert "did not overwrite" in note and str(master) in note
+    assert "MASTER CONFLICT" in capsys.readouterr().out
+    assert sync(folder, master) == "conflict"                          # warned again on every run
+    (folder.root / "master-career-bank.md").write_text("v2 master\n")  # you resolve it
+    assert sync(folder, master) == "in_sync" and not (folder.root / "MASTER_CONFLICT.md").exists()
+
+
+def test_dry_runs_only_warn(folder, master):
+    assert sync(folder, master, dry=True) == "copied"
+    assert not (folder.root / "master-career-bank.md").exists() and not picks.SYNC_STATE.exists()

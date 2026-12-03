@@ -517,6 +517,7 @@ def main():
     args = p.parse_args()
 
     answerer.assert_sandboxed()
+    picks.sync_master(dry=args.dry_run)   # your master -> $JOBSEARCH_DIR (warns on a conflict, never stops)
     if args.url:
         screen_url(args.url, args.dry_run)
         return

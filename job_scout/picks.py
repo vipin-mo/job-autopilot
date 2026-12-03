@@ -454,3 +454,71 @@ def export_status(root=None, quiet=False):
     w.writerows(rows)
     write_atomic(root / STATUS_FILE, buf.getvalue())
     return len(rows)
+
+
+# --- master sync: your master -> $JOBSEARCH_DIR copy ----------------------------
+
+MASTER = "master-career-bank.md"
+CONFLICT = "MASTER_CONFLICT.md"
+SYNC_STATE = DATA_DIR / "master_sync.json"
+
+
+def _sha(path):
+    import hashlib
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def master_source():
+    """Your master (the résumé folder named in profile/resume_src/MANIFEST.json;
+    only ever read), and its hash as of the last check_resume_src.py --init."""
+    manifest = paths.PROFILE_DIR / "resume_src" / "MANIFEST.json"
+    if not manifest.exists():
+        return None, None
+    m = json.loads(manifest.read_text())
+    entry = next((f for f in m.get("files", []) if f.get("name") == MASTER), None)
+    return (Path(m["source_dir"]) / MASTER if m.get("source_dir") else None), (entry or {}).get("sha256")
+
+
+def sync_master(root=None, dry=False, source=None, init_sha=None):
+    """Copy the master to $JOBSEARCH_DIR when it changed. The copy there is
+    read by the daily task and must not be edited: if it differs from the
+    last synced version, nothing is overwritten, a loud warning is printed on
+    every run, and $JOBSEARCH_DIR/MASTER_CONFLICT.md says what to do (it is
+    deleted once the copies match again). Never stops the run. Returns
+    "copied" | "in_sync" | "conflict" | "skipped"."""
+    import shutil
+    root = Path(root) if root else paths.jobsearch_dir()
+    if source is None:
+        source, init_sha = master_source()
+    if not (root and root.is_dir() and source and Path(source).exists()):
+        return "skipped"
+    dest, conflict = root / MASTER, root / CONFLICT
+    src_sha = _sha(source)
+    state = _load(SYNC_STATE, {})
+    synced = state.get("synced_sha") or init_sha or src_sha   # the first hash after --init counts as synced
+    dest_sha = _sha(dest) if dest.exists() else None
+    if dest_sha == src_sha:
+        result = "in_sync"
+    elif dest_sha is None or dest_sha == synced:
+        result = "copied"
+        if not dry:
+            shutil.copyfile(source, dest)
+    else:
+        print("!" * 78 + f"\n!!! MASTER CONFLICT: {dest} was edited (it is not the copy job-autopilot last synced).\n"
+              f"!!! Not overwritten. See {conflict}. Edit only {source}.\n" + "!" * 78)
+        if not dry:
+            conflict.write_text(
+                "# Master résumé conflict\n\n"
+                f"`{dest}` differs from the last version job-autopilot copied from your master, "
+                f"`{source}`. Someone edited the copy, so job-autopilot did not overwrite it, and the "
+                "daily task should stop until this is fixed.\n\n"
+                f"- Last synced copy: sha256 {synced[:12]}…\n- This copy now: sha256 {dest_sha[:12]}…\n"
+                f"- Your master now: sha256 {src_sha[:12]}…\n\n"
+                "To fix: move any edits you want to keep into your master (the only file you edit), then "
+                f"delete `{dest}` (or copy your master over it). The next discover or runner run copies the master "
+                "and deletes this file.\n")
+        return "conflict"
+    if not dry:
+        _save(SYNC_STATE, {"synced_sha": src_sha, "synced": today()})
+        conflict.unlink(missing_ok=True)
+    return result
