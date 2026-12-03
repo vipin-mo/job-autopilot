@@ -19,6 +19,7 @@ Per employer:
   mixed_names     legal names filed under the same FEIN that share no main
                   word with the main name (a rename, or a filing error)
   naics           USCIS industry sectors ("61" = educational services)
+  naics_counts    {sector: USCIS rows filed under it} (the main sector = most rows)
   uscis_initial_by_fy  {FY: {approved, denied}} from "New Employment" petitions
                        (new hires, including change of status from F-1)
   last_seen       latest LCA decision date
@@ -92,7 +93,7 @@ class Employer:
         self.wage1 = self.wage2 = 0
         self.levels = collections.Counter()  # tech titles: entry / senior / unmarked
         self.mixed = []
-        self.naics = set()
+        self.naics = collections.Counter()   # USCIS industry sector -> rows filed under it
 
     def add_title(self, title, n=1):
         t = " ".join((title or "").split())
@@ -111,7 +112,7 @@ class Employer:
             setattr(self, f, getattr(self, f) + getattr(o, f))
         self.levels.update(o.levels)
         self.mixed += [m for m in o.mixed if m not in self.mixed]
-        self.naics |= o.naics
+        self.naics.update(o.naics)
         for fy, c in o.uscis.items():
             add_uscis(self, fy, c["approved"], c["denied"])
         self.last_seen = max(self.last_seen, o.last_seen)
@@ -135,6 +136,7 @@ class Employer:
                 "tech_titles": {k: self.levels[k] for k in ("entry", "senior", "unmarked")},
                 "lca_tech_by_fy": {fy: self.tech_by_fy[fy] for fy in sorted(self.tech_by_fy)},
                 "mixed_names": self.mixed[:MAX_NAMES], "naics": sorted(self.naics),
+                "naics_counts": dict(sorted(self.naics.items())),
                 "top_titles": [[t, n] for t, n in titles],
                 "top_cities": [[c, n] for c, n in self.cities.most_common(TOP_CITIES)],
                 "uscis_initial_by_fy": {fy: self.uscis[fy] for fy in sorted(self.uscis)},
@@ -422,7 +424,7 @@ def read_uscis(path, db, fails, stats, uscis_only, show=3):
             if naics_col is not None and naics_col < len(row):
                 m = re.match(r"\s*(\d{2})", row[naics_col])
                 if m:
-                    target.naics.add(m.group(1))
+                    target.naics[m.group(1)] += 1
     print(f"\n== {src}: {len(header)} columns\n   " + ", ".join(header))
     for i, s in enumerate(samples, 1):
         print(f"   sample {i}: " + json.dumps(s, ensure_ascii=False))
