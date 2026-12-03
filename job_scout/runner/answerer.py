@@ -14,6 +14,7 @@ import tempfile
 from . import answer_api, answers_table, banned_claims, config
 
 from .config import paths
+import job_choices  # noqa: E402 — job_scout/ is on sys.path via config
 
 SOURCES = ["profile.json", "cv.md", "notes.md"]
 NAME = paths.full_name()
@@ -354,6 +355,31 @@ def on_resume_items(answer, resume_text):
             and any(re.search(rf"\b{re.escape(n.lower())}\b", low_r) for n in names)]
 
 
+def override_for(f, pinned, company="", title=""):
+    """This field's per-job override (auto_apply.py answer), checked like any
+    answer: ("answer", value), ("needs", why), or None if none applies."""
+    label = (f.get("label") or "").lower()
+    value = next((v for sub, v in pinned if sub.lower() in label), None)
+    if value is None:
+        return None
+    opts, kind = f.get("options") or [], f["kind"]
+    if kind == "checkbox":
+        low = str(value).strip().lower()
+        if low not in ("yes", "true", "no", "false"):
+            return "needs", f"override {value!r}: a checkbox takes yes/no"
+        return "answer", low in ("yes", "true")
+    if kind == "checkbox_group":
+        want = [x.strip() for x in str(value).split(";") if x.strip()]
+        got = [next((o for o in opts if o.lower() == w.lower()), None) for w in want]
+        return ("answer", got) if want and all(got) else ("needs", f"override {value!r}: not among the options")
+    if opts:
+        hit = next((o for o in opts if o.lower().strip() == str(value).lower().strip()), None)
+        return ("answer", hit) if hit else ("needs", f"override {value!r}: not among the options")
+    if banned_claims.check(str(value), f["label"], "needs_human (override)", company=company, title=title):
+        return "needs", "your override repeats a banned claim (see banned_claims_log.jsonl)"
+    return "answer", str(value)
+
+
 def table_context(job):
     """What the answer table may know about this job (never sent to the model)."""
     job = job or {}
@@ -371,7 +397,17 @@ def answer(fields, posting_text, company, title, resume_text=None, job=None):
     essays know what the employer already has.
     """
     answers, remaining, needs = {}, [], []
+    pinned = job_choices.answers_for((job or {}).get("url"))
     for f in fields:
+        if pinned:
+            hit = override_for(f, pinned, company, title)
+            if hit is not None:
+                kind, v = hit
+                if kind == "answer":
+                    answers[f["id"]] = {"value": v, "basis": "your override (auto_apply.py answer)"}
+                elif f.get("required"):
+                    needs.append({"id": f["id"], "question": f["label"], "why": v})
+                continue
         v = answers_table.resolve(f, fields, company, table_context(job))
         if isinstance(v, answers_table.NeedsHuman):  # the table knows it can't answer this
             if f.get("required"):

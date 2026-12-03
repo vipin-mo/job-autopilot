@@ -61,3 +61,30 @@ def test_override_file_per_job():
         ("year of GRADUATION", "2027"), ("Pronouns", "he/him")]
     assert p.parent == job_choices.OVERRIDES_DIR and p.suffix == ".json"
     assert job_choices.answers_for("https://jobs.ashbyhq.com/other/1") == []
+
+
+def test_overrides_come_first_and_are_checked(monkeypatch):
+    from job_scout.runner import answerer
+    url = "https://jobs.lever.co/globex/77"
+    job_choices.set_answer(url, "graduation", "2026")
+    job_choices.set_answer(url, "Why Globex", "Because of the 99% uptime team.")
+    job_choices.set_answer(url, "relocate", "Maybe")
+    job_choices.set_answer(url, "privacy", "yes")
+    fields = [
+        {"id": "a", "label": "Year of graduation", "kind": "select", "options": ["2025", "2026"], "required": True},
+        {"id": "b", "label": "Why Globex?", "kind": "textarea", "options": [], "required": True},
+        {"id": "c", "label": "Are you willing to relocate?", "kind": "radio", "options": ["Yes", "No"], "required": True},
+        {"id": "d", "label": "I agree to the privacy notice", "kind": "checkbox", "options": [], "required": True},
+        {"id": "e", "label": "First name", "kind": "text", "options": [], "required": True},
+    ]
+    monkeypatch.setattr(answerer, "_ask_field", lambda *a, **k: pytest.fail("model must not be asked"))
+    banned = []
+    monkeypatch.setattr(answerer.banned_claims, "check",
+                        lambda text, *a, **k: banned.append(text) or "99%" in text)
+    answers, needs = answerer.answer(fields, "posting", "Globex", "SWE", job={"url": url})
+    assert answers["a"]["value"] == "2026" and answers["a"]["basis"].startswith("your override")
+    assert answers["d"]["value"] is True
+    assert answers["e"]["basis"] == "profile table"                     # no override: the table as usual
+    whys = {n["id"]: n["why"] for n in needs}
+    assert "banned claim" in whys["b"] and "not among the options" in whys["c"]
+    assert banned == ["Because of the 99% uptime team."]
