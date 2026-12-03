@@ -13,6 +13,7 @@ from job_scout.runner import config, run
     ("Data Engineer (W2)", False), ("ML Engineer 1099", False), ("Hourly Software Developer", False),
     ("Software Engineer L5", False), ("ML Engineer, L6", False),
     ("Software Engineer L4", True), ("Software Engineer II", True), ("Software Engineer, New Grad", True),
+    ("Smart Contract Software Engineer", True), ("Software Engineer, Smart-Contract Security", True),   # not contract jobs
 ])
 def test_contract_hourly_and_level_titles(title, keep):
     assert fetch_jobs.keep(title, "Austin, TX") is keep
