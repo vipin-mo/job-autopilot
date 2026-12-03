@@ -15,6 +15,7 @@
  "current_company": "Example University",
  "work_auth": {
   "authorized_to_work": "Yes",
+  "currently_authorized": "Yes",
   "needs_sponsorship": "Yes",
   "resides_in_country": "Yes",
   "visa_status": "F-1 student visa (OPT eligible)",
@@ -25,7 +26,7 @@
   "willing_to_relocate": "Yes",
   "willing_general": "Yes",
   "salary": "150000",
-  "salary_rule": "If the posting's range tops out below 150000, enter the top of their range instead.",
+  "salary_rule": "If the posting states a pay range, give the bottom of that range; if it states none, give 150000.",
   "start_date": "06/01/2027",
   "how_did_you_hear": "LinkedIn",
   "default_skill": "Python",
@@ -54,6 +55,7 @@
    "start": "06/2022", "end": "08/2025", "current": false,
    "description": "Built backend services and an internal ML evaluation tool. (Keep this matching your résumé.)"}
  ],
+ "languages": [{"name": "English", "level": "Native"}, {"name": "Spanish", "level": "Professional working proficiency"}],
  "education": {"high_school_name": "Example High School", "high_school_grad_year": "2016"},
  "educationEntries": [
   {"school": "Example University", "schoolOptions": ["The Example University"],

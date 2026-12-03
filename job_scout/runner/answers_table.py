@@ -37,6 +37,8 @@ P = {
     "how_heard": _PREF.get("how_did_you_hear", "LinkedIn"), "skill": _PREF.get("default_skill", ""),
     "relocate": _PREF.get("willing_to_relocate", "Yes"), "willing": _PREF.get("willing_general", "Yes"),
     "authorized": _W.get("authorized_to_work", "Yes"), "sponsor": _W.get("needs_sponsorship", "No"),
+    # "currently / at this time / right now / today" authorized: e.g. "No" until a work permit arrives
+    "authorized_now": _W.get("currently_authorized") or _W.get("authorized_to_work", "Yes"),
     "reside": _W.get("resides_in_country", "Yes"), "visa": _W.get("visa_status", ""),
     "clearance": _W.get("security_clearance", "No"), "us_person": _W.get("us_person_itar", "No"),
     "relatives": _S.get("relatives_at_company", "No"), "prev_employed": _S.get("previously_employed", "No"),
@@ -275,7 +277,7 @@ RULES = [
     (r"require (visa )?sponsorship|need sponsorship|sponsorship (for|now)|require.*immigration|"
      r"require .{0,40}\bsponsor\b|\bsponsor (you|me)\b",
      lambda f: P["sponsor"]),
-    (r"authorized to work|legally authorized|work authorization|right to work", lambda f: P["authorized"]),
+    (r"authori[sz]ed to work|legally authori[sz]ed|work authori[sz]ation|right to work", lambda f: _authorized(f)),
     (r"currently reside|reside in the united states|located in the us", lambda f: P["reside"]),
     (r"visa status|immigration status|work status", lambda f: P["visa"]),
     (r"us person under itar|\bitar\b", lambda f: P["us_person"]),
@@ -334,6 +336,16 @@ def _schedule(f):
             if re.search(pat, o, re.I):
                 return o
     return None
+
+
+NOW_RX = re.compile(r"\b(currently|at this time|right now|today|at present|presently)\b", re.I)
+
+
+def _authorized(f):
+    """Authorized to work: the "currently" wording gets work_auth.currently_authorized
+    (you may be eligible but not yet hold the permit), any other wording
+    work_auth.authorized_to_work."""
+    return P["authorized_now"] if NOW_RX.search(f.get("label") or "") else P["authorized"]
 
 
 def _filled(path, v):
