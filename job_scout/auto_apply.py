@@ -560,7 +560,9 @@ def main():
             s.add_argument("--include-flagged", action="store_true")
         else:
             s.add_argument("--note", help="why (saved in approvals.json)")
-        s.set_defaults(fn=lambda a, d=decision: decide(a, d))
+        fn = lambda a, d=decision: decide(a, d)  # noqa: E731
+        fn.decides = True
+        s.set_defaults(fn=fn)
     sub.add_parser("status").set_defaults(fn=cmd_status)
     n = sub.add_parser("next"); n.add_argument("--cap", type=int); n.set_defaults(fn=cmd_next)
     rc = sub.add_parser("record")
@@ -606,6 +608,8 @@ def main():
     pn.set_defaults(fn=cmd_pin)
     args = p.parse_args()
     args.fn(args)
+    if args.fn in (cmd_record, cmd_import_picks, cmd_log_manual) or getattr(args.fn, "decides", False):
+        picks.export_status(quiet=True)   # $JOBSEARCH_DIR/job-status.csv for the daily task
 
 
 if __name__ == "__main__":

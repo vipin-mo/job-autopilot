@@ -648,6 +648,9 @@ def main():
     seen_store.mark(mark)
     print(f"added {len(added)} job(s){' (approved unless flagged)' if AUTO_APPROVE else ''}; "
           f"marked {len(mark)} seen")
+    n = picks.export_status(quiet=True)
+    if n is not None:
+        print(f"job-status.csv: {n} job(s)")
 
 
 if __name__ == "__main__":

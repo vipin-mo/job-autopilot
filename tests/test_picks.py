@@ -151,3 +151,60 @@ def test_log_manual(folder):
     assert json.loads(picks.MANUAL_APPS.read_text())["globex::swe"]["via"] == "careers-site"
     with pytest.raises(ValueError):
         picks.log_manual("Globex", "SWE", via="carrier-pigeon")
+
+
+def test_job_status_export(folder):
+    d = folder.data
+    (d / "to_apply.json").write_text(json.dumps([
+        {"company": "Globex", "title": "SWE", "url": "https://jobs.lever.co/globex/1", "source": "lever/globex"},
+        {"company": "Initech", "title": "SRE", "url": "https://jobs.lever.co/initech/2"},
+        {"company": "Hooli", "title": "MLE", "url": "https://jobs.lever.co/hooli/3"},
+        {"company": "Acme", "title": "Infra", "url": "https://jobs.lever.co/acme/4"}]))
+    (d / "approvals.json").write_text(json.dumps({
+        "https://jobs.lever.co/globex/1": {"decision": "approve", "date": "2026-12-01T10:00"},
+        "https://jobs.lever.co/initech/2": {"decision": "skip", "date": "2026-12-01", "note": "not for me"},
+        "https://jobs.lever.co/hooli/3": {"decision": "approve", "date": "2026-12-01"}}))
+    (d / "apply_log.json").write_text(json.dumps([
+        {"key": "https://jobs.lever.co/hooli/3", "url": "https://jobs.lever.co/hooli/3", "company": "Hooli",
+         "title": "MLE", "status": "blocked", "note": "unreviewed answer: Why Hooli?", "date": "2026-12-02"}]))
+    (d / "screened.jsonl").write_text(json.dumps({"date": "2026-12-02", "company": "Vandelay", "title": "Data",
+                                                  "url": "https://jobs.lever.co/v/5", "gate": "CLOSED"}) + "\n")
+    folder.write(ROWS)
+    picks.import_picks(folder.root)                       # adds manual_pick / off_site / applied / skipped rows
+    n = picks.export_status(folder.root)
+    with (folder.root / "job-status.csv").open(newline="") as fh:
+        got = {(r["company"], r["title"]): r for r in csv.DictReader(fh)}
+    assert len(got) == n and list(next(iter(got.values()))) == picks.STATUS_COLS
+    st = {k: v["status"] for k, v in got.items()}
+    assert st[("Globex", "SWE")] == "approved" and st[("Initech", "SRE")] == "skipped"
+    assert st[("Hooli", "MLE")] == "needs_you" and st[("Acme", "Infra")] == "queued"
+    assert st[("Vandelay", "Data")] == "closed" and st[("Acme", "Platform Engineer")] == "manual_applied"
+    assert st[("Vandelay", "Backend Engineer")] == "manual_pick" and st[("Umbrella", "SWE II")] == "skipped"
+    assert st[("Initech", "Data Engineer")] == "off_site" and st[("Globex", "Software Engineer I")] == "queued"
+    assert got[("Initech", "Data Engineer")]["link"] == "https://www.glassdoor.com/job/222"     # tracker's own link
+    assert got[("Initech", "Data Engineer")]["employer_link"] == "https://careers.initech.example/jobs/9"
+    assert set(st.values()) <= set(picks.STATUSES)
+
+
+def test_a_stronger_status_wins(folder):
+    d = folder.data
+    (d / "to_apply.json").write_text(json.dumps([{"company": "Globex", "title": "SWE", "url": "https://x/1"}]))
+    picks.log_manual("Globex", "SWE", via="careers-site")                  # also leaves the queue
+    (d / "to_apply.json").write_text(json.dumps([{"company": "Globex", "title": "SWE", "url": "https://x/1"}]))
+    assert [r["status"] for r in picks.status_rows()] == ["manual_applied"]
+
+
+def test_export_is_atomic(folder, monkeypatch):
+    (folder.root / "job-status.csv").write_text("old,content\n")
+    def boom(*a, **k):
+        raise OSError("disk full")
+    monkeypatch.setattr("os.replace", boom)
+    with pytest.raises(OSError):
+        picks.export_status(folder.root)
+    assert (folder.root / "job-status.csv").read_text() == "old,content\n"     # untouched
+    assert not list(folder.root.glob(".job-status.csv.*.tmp"))                  # temp file cleaned up
+
+
+def test_no_folder_no_export(folder, monkeypatch):
+    monkeypatch.setattr(picks.paths, "jobsearch_dir", lambda: None)
+    assert picks.export_status(quiet=True) is None

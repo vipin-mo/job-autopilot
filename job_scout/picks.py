@@ -320,3 +320,137 @@ def write_manual_picks(state, lookup=None):
                                                           (r.get("notes") or "")[:140]]) + f" | [open]({r.get('link', '')}) |")
     MANUAL_PICKS.write_text("\n".join(out) + "\n")
     return len(rows)
+
+
+# --- export: $JOBSEARCH_DIR/job-status.csv ----------------------------------------------
+
+STATUS_FILE = "job-status.csv"
+STATUS_COLS = ["link", "employer_link", "company", "title", "status", "date", "via", "reason"]
+STATUSES = ("queued", "approved", "waiting_referral", "applied", "manual_applied", "unverified", "blocked",
+            "skipped", "closed", "needs_you", "manual_pick", "off_site")
+# when two sources describe one job, the stronger status wins
+STRENGTH = {s: i for i, s in enumerate(("applied", "manual_applied", "unverified", "blocked", "needs_you",
+                                         "approved", "waiting_referral", "queued", "skipped", "closed",
+                                         "off_site", "manual_pick"))}
+NEEDS_YOU_RX = re.compile(r"^(needs you|unreviewed answer|could not fill|required field unanswered)", re.I)
+
+
+def _attempt_status(a):
+    s, note = a.get("status", ""), a.get("note", "") or ""
+    if s == "submitted":
+        return "applied"
+    if s == "unverified":
+        return "unverified"
+    if s == "failed" or (s == "blocked" and NEEDS_YOU_RX.match(note)):
+        return "needs_you"
+    if s == "blocked":
+        return "blocked"
+    return None   # "unblocked": back to its approval
+
+
+def status_rows():
+    """Every job job-autopilot knows, with one status each (see STATUSES)."""
+    rows = {}
+
+    def put(key, status, **f):
+        cur = rows.get(key)
+        if cur is None or STRENGTH[status] < STRENGTH[cur["status"]]:
+            rows[key] = {c: "" for c in STATUS_COLS} | (cur or {}) | {k: v for k, v in f.items() if v} | {"status": status}
+        else:
+            for k, v in f.items():
+                if v and not cur.get(k):
+                    cur[k] = v
+
+    def ident(company, title, url=""):
+        return match_key(company or "", title or "")
+
+    queue = _load(DATA_DIR / "to_apply.json", [])
+    approvals = _load(DATA_DIR / "approvals.json", {})
+    last = {}
+    for a in _load(DATA_DIR / "apply_log.json", []):
+        last[a.get("key")] = a
+    for j in queue:
+        nu = norm_url(j.get("url", ""))
+        d = approvals.get(nu, {})
+        status = {"approve": "approved", "skip": "skipped"}.get(d.get("decision"), "queued")
+        put(ident(j["company"], j["title"]), status, link=j.get("url", ""), employer_link=j.get("url", ""),
+            company=j["company"], title=j["title"], date=(d.get("date") or j.get("first_seen", ""))[:10],
+            via=j.get("source", ""), reason=d.get("note", ""))
+    for nu, d in approvals.items():
+        if d.get("decision") == "skip":
+            put(ident(d.get("company"), d.get("title")), "skipped", link=d.get("url", ""), employer_link=d.get("url", ""),
+                company=d.get("company", ""), title=d.get("title", ""), date=d.get("date", "")[:10], reason=d.get("note", ""))
+    for nu, a in last.items():
+        st = _attempt_status(a)
+        if st:
+            put(ident(a.get("company"), a.get("title")), st, link=a.get("url", ""), employer_link=a.get("url", ""),
+                company=a.get("company", ""), title=a.get("title", ""), date=a.get("date", "")[:10],
+                via="job-autopilot", reason=(a.get("note") or "")[:200])
+    for k, a in _load(DATA_DIR / "applications.json", {}).items():
+        put(k, "applied", link=a.get("url", ""), employer_link=a.get("url", ""), company=a.get("company", ""),
+            title=a.get("title", ""), date=a.get("first_applied_or_seen", "")[:10], via="job-autopilot")
+    for k, a in _load(MANUAL_APPS, {}).items():
+        put(k, "manual_applied", link=a.get("url", ""), company=a["company"], title=a["title"], date=a.get("date", ""),
+            via=a.get("via", ""))
+    screened = DATA_DIR / "screened.jsonl"
+    if screened.exists():
+        for line in screened.read_text().splitlines():
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            gate = r.get("gate") or ""
+            if gate:
+                put(ident(r.get("company"), r.get("title")), "closed" if gate in ("CLOSED", "posting closed") else "skipped",
+                    link=r.get("url", ""), employer_link=r.get("url", ""), company=r.get("company", ""),
+                    title=r.get("title", ""), date=r.get("date", ""), via="job-autopilot", reason=gate[:200])
+    for k, e in off_site.load().items():
+        if not e.get("moved"):
+            put(ident(e.get("company"), e.get("title")), "closed" if off_site.closed(e) else "off_site",
+                link=k if k.startswith("http") else "", employer_link=e.get("dest", ""), company=e.get("company", ""),
+                title=e.get("title", ""), date=e.get("posted", ""), via=e.get("source", ""), reason=e.get("gate", ""))
+    route_status = {"manual_pick": "manual_pick", "csv_skipped": "skipped", "inbox": "queued", "screened": "queued",
+                    "off_site": "off_site"}
+    for k, r in _load(INBOX, {"rows": {}})["rows"].items():
+        st = route_status.get(r.get("route"))
+        if st:
+            put(k, st, link=r.get("link", ""), employer_link=r.get("employer_link", ""), company=r["company"],
+                title=r["title"], date=r.get("date_found", ""), via="daily-picks",
+                reason="skipped in jobs-tracker.csv" if st == "skipped" and r.get("route") == "csv_skipped" else "")
+        if k in rows and r.get("link"):   # the tracker row's own link, so the daily task can match it
+            rows[k]["link"] = r["link"]
+            rows[k]["employer_link"] = rows[k]["employer_link"] or r.get("employer_link", "")
+    return sorted(rows.values(), key=lambda r: (r["company"].lower(), r["title"].lower()))
+
+
+def write_atomic(path, text):
+    """Write via a temp file in the same folder, then rename: a reader never
+    sees half a file."""
+    import os
+    import tempfile
+    path = Path(path)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", newline="", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def export_status(root=None, quiet=False):
+    """Write $JOBSEARCH_DIR/job-status.csv (atomically). None if JOBSEARCH_DIR isn't set."""
+    root = Path(root) if root else paths.jobsearch_dir()
+    if root is None or not root.is_dir():
+        if not quiet:
+            print("job-status.csv: JOBSEARCH_DIR not set, skipped")
+        return None
+    import io
+    buf = io.StringIO()
+    w = csv.DictWriter(buf, fieldnames=STATUS_COLS, extrasaction="ignore")
+    w.writeheader()
+    rows = status_rows()
+    w.writerows(rows)
+    write_atomic(root / STATUS_FILE, buf.getvalue())
+    return len(rows)

@@ -27,6 +27,7 @@ from playwright.sync_api import sync_playwright
 from . import adapters, answerer, banned_claims, config, form, gmail, resume_file, workday
 import ats_hosts  # noqa: E402 — on sys.path via config
 import job_choices  # noqa: E402
+import picks  # noqa: E402
 import defense  # noqa: E402
 import manual_only  # noqa: E402
 import needs_you  # noqa: E402
@@ -620,6 +621,9 @@ def main():
             "`python3 job_scout/auto_apply.py record URL --status submitted --note ...`.\n\n"
             + "\n".join(lines), NEEDS_YOU)
         print(f"wrote {NEEDS_YOU} ({len(manual)} job(s))")
+    n = picks.export_status(quiet=True)   # the daily task reads it
+    if n is not None:
+        print(f"job-status.csv: {n} job(s)")
 
 
 if __name__ == "__main__":
