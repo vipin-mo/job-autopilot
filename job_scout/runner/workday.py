@@ -733,7 +733,7 @@ def apply(page, job, dry, record, shot, inflight, dump=lambda tag, data: None, r
             return record(job["url"], "blocked", f"bot/human check, apply by hand: {bot_q[0][:150]}", dry)
         if fields:
             ask = lambda fs: answerer.answer(fs, posting, job["company"], job["title"],  # noqa: E731
-                                             resume_text=job.get("resume_text"))
+                                             resume_text=job.get("resume_text"), job=job)
             answers, needs = ask(fields)
             passes = [{"fields": fields, "answers": answers, "needs": needs}]
             if needs:

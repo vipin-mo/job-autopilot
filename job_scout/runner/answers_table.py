@@ -37,12 +37,26 @@ P = {
     "how_heard": _PREF.get("how_did_you_hear", "LinkedIn"), "skill": _PREF.get("default_skill", ""),
     "relocate": _PREF.get("willing_to_relocate", "Yes"), "willing": _PREF.get("willing_general", "Yes"),
     "authorized": _W.get("authorized_to_work", "Yes"), "sponsor": _W.get("needs_sponsorship", "No"),
+    # "currently / at this time / right now / today" authorized: e.g. "No" until a work permit arrives
+    "authorized_now": _W.get("currently_authorized") or _W.get("authorized_to_work", "Yes"),
     "reside": _W.get("resides_in_country", "Yes"), "visa": _W.get("visa_status", ""),
     "clearance": _W.get("security_clearance", "No"), "us_person": _W.get("us_person_itar", "No"),
     "relatives": _S.get("relatives_at_company", "No"), "prev_employed": _S.get("previously_employed", "No"),
 }
 EMPLOYMENT, EDUCATION = PROF.get("employment", []), PROF.get("educationEntries", [])
 _HS = PROF.get("education", {})
+LANGUAGES = [x for x in PROF.get("languages") or [] if isinstance(x, dict) and x.get("name")]
+# a language question: "languages", or one of your languages named with a level word
+LANGUAGE_RX = r"\blanguages?\b" + ("|(?=.*\\b(" + "|".join(re.escape(x["name"]) for x in LANGUAGES) +
+                                    r")\b).*\b(level|proficien\w*|fluen\w*|how well|rate)\b" if LANGUAGES else "")
+# language level words -> rank (5 = native); options are ranked the same way
+LEVELS = [
+    (5, r"native|bilingual|mother tongue|first language"),
+    (4, r"fluent|full professional|advanced|highly proficient|c2|c1"),
+    (3, r"professional working|upper[- ]intermediate|proficient|b2"),
+    (2, r"intermediate|limited working|conversational|working knowledge|b1"),
+    (1, r"basic|elementary|beginner|novice|a1|a2"),
+]
 LOCATIONS = _PREF.get("preferred_locations") or []
 # what a preferred location matches in an office list ("SF Bay Area" -> "Palo Alto, CA")
 LOCATION_WORDS = {
@@ -263,8 +277,9 @@ RULES = [
      lambda f: _S.get("offer_deadlines")),
     (r"(name of (your )?|^)high school( name)?\s*$|high school (name|attended)|which high school",
      lambda f: _filled("education.high_school_name", _HS.get("high_school_name"))),
-    (r"high school.{0,30}(graduat|year|date)|(year|date) of high school", 
-     lambda f: _filled("education.high_school_grad_year", _HS.get("high_school_grad_year"))),
+    (r"high school.{0,30}(graduat|year|date)|(year|date) of high school",
+     lambda f: _year_choice(f, _filled("education.high_school_grad_year", _HS.get("high_school_grad_year")))),
+    (LANGUAGE_RX, lambda f: _language(f)),
     (r"preferred (office |work |job )?locations?|(office|location) preferences?|which (office|location)s?\b|"
      r"office locations?\b.{0,40}(prefer|work from|like)|prefer(red)? to work (from|in)",
      lambda f: _locations(f)),
@@ -275,7 +290,7 @@ RULES = [
     (r"require (visa )?sponsorship|need sponsorship|sponsorship (for|now)|require.*immigration|"
      r"require .{0,40}\bsponsor\b|\bsponsor (you|me)\b",
      lambda f: P["sponsor"]),
-    (r"authorized to work|legally authorized|work authorization|right to work", lambda f: P["authorized"]),
+    (r"authori[sz]ed to work|legally authori[sz]ed|work authori[sz]ation|right to work", lambda f: _authorized(f)),
     (r"currently reside|reside in the united states|located in the us", lambda f: P["reside"]),
     (r"visa status|immigration status|work status", lambda f: P["visa"]),
     (r"us person under itar|\bitar\b", lambda f: P["us_person"]),
@@ -289,7 +304,7 @@ RULES = [
      r"able to work onsite|work onsite|work in (our|the) .*office|in[- ]?office|"
      r"days per week in|commute to", lambda f: P["willing"]),
     (r"desired (annual |base )?salary|salary (expectation|requirement)|compensation expectation|"
-     r"expected (salary|compensation)", lambda f: P["salary"]),
+     r"expected (salary|compensation)", lambda f: _salary(f)),
     # employed by a government / the military / a state-owned or publicly funded
     # body: a judgment call (is a university job "publicly funded"?), so only
     # your standing answer is used. Before the veteran rule ("military").
@@ -313,7 +328,8 @@ RULES = [
     (r"consent|i agree|i certify|i acknowledge|terms and conditions|privacy (policy|notice)|"
      r"do you consent", lambda f: _consent(f)),
     (r"text message|sms|opt[- ]?in|newsletter|talent (community|network)|marketing", lambda f: _optout(f)),
-    (r"how did you (hear|find out|learn)|^\s*(lead |candidate )?source\b|referral source|where did you (find|hear)", lambda f: P["how_heard"]),
+    (r"how (did )?you (hear|heard|find out|found out|learn|learned)|^\s*(lead |candidate )?source\b|referral source|"
+     r"where (did )?you (find|found|hear|heard)", lambda f: _how_heard(f)),
     (r"today'?s date|date of signature|signature date|^date\b", lambda f: _today(f)),
 ]
 COMPILED = [(re.compile(rx, re.I), fn) for rx, fn in RULES]
@@ -334,6 +350,145 @@ def _schedule(f):
             if re.search(pat, o, re.I):
                 return o
     return None
+
+
+NOW_RX = re.compile(r"\b(currently|at this time|right now|today|at present|presently)\b", re.I)
+
+
+def _authorized(f):
+    """Authorized to work: the "currently" wording gets work_auth.currently_authorized
+    (you may be eligible but not yet hold the permit), any other wording
+    work_auth.authorized_to_work."""
+    return P["authorized_now"] if NOW_RX.search(f.get("label") or "") else P["authorized"]
+
+
+def _level_rank(text):
+    t = (text or "").lower()
+    return next((r for r, rx in LEVELS if re.search(rf"\b({rx})\b", t)), None)
+
+
+def _language(f):
+    """Languages from profile.json "languages" [{name, level}]:
+    "which languages" checkboxes -> the options naming your languages; a
+    level question about one language -> the option nearest your level (at
+    most one step away, the lower one on a tie), else needs you."""
+    if not LANGUAGES:
+        return None
+    label, opts = f.get("label") or "", f.get("options") or []
+    named = [x for x in LANGUAGES if re.search(rf"\b{re.escape(x['name'])}\b", label, re.I)]
+    if len(named) == 1 and re.search(r"level|proficien|fluen|how well|rate", label, re.I):
+        lv = named[0].get("level")
+        if not lv or (isinstance(lv, str) and paths.PLACEHOLDER_RX.match(lv)):
+            return NeedsHuman(f"profile.json languages: no level for {named[0]['name']} yet")
+        want = _level_rank(lv)
+        if not opts:
+            return lv
+        ranked = [(o, _level_rank(o)) for o in opts]
+        ranked = [(o, r) for o, r in ranked if r is not None]
+        if want is None or not ranked:
+            return NeedsHuman(f"{named[0]['name']} level {lv!r}: no matching option")
+        o, r = min(ranked, key=lambda x: (abs(x[1] - want), x[1]))
+        return o if abs(r - want) <= 1 else NeedsHuman(f"{named[0]['name']} level {lv!r}: no close option")
+    if f["kind"] == "checkbox_group" and opts:
+        picked = [o for o in opts if any(re.match(rf"\s*{re.escape(x['name'])}\b", o, re.I) for x in LANGUAGES)]
+        return picked or None
+    return None
+
+
+def _num(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and x > 0
+
+
+def salary_answer(ctx=None):
+    """The posting's range -> its bottom (even below preferences.salary);
+    no range stated -> preferences.salary."""
+    ctx = CTX if ctx is None else ctx
+    lo, hi = ctx.get("pay_min"), ctx.get("pay_max")
+    if _num(lo) and _num(hi) and lo < hi:
+        return str(int(round(lo)))
+    return P["salary"]
+
+
+_MONEY = re.compile(r"\$?\s*(\d[\d,]*(?:\.\d+)?)\s*([kK])?")
+
+
+def _amounts(text):
+    out = []
+    for m in _MONEY.finditer(text or ""):
+        n = float(m.group(1).replace(",", ""))
+        out.append(n * 1000 if m.group(2) or n < 1000 else n)
+    return out
+
+
+def _salary(f):
+    want = salary_answer()
+    opts = f.get("options") or []
+    if not opts or not str(want).isdigit():
+        return want
+    v = float(want)
+    for o in opts:  # a bucket list ("$120,000 - $140,000", "150k+")
+        nums = _amounts(o)
+        if len(nums) >= 2 and nums[0] <= v <= nums[1]:
+            return o
+        if len(nums) == 1 and re.search(r"\+|or more|and above|over", o, re.I) and v >= nums[0]:
+            return o
+        if len(nums) == 1 and re.search(r"under|less than|below|up to", o, re.I) and v < nums[0]:
+            return o
+    return NeedsHuman(f"salary {want}: no matching option")
+
+
+BOARD_SOURCES = ("greenhouse", "ashby", "lever")      # search.json boards you picked by hand
+LISTING_SOURCES = ("tracker", "html_table", "jobright")
+HEARD = {  # where the job came from -> what to say, best first (each a regex over the options)
+    "board": [r"company('?s)? (web)?site|careers? (page|site)|company careers|employer('?s)? (web)?site|"
+              r"official (web)?site|company website", r"\bwebsite\b|\bcareers?\b"],
+    "listing": [r"job (board|site|search (site|engine))|online job", r"internet|online search|search engine|"
+                r"\bonline\b|\bweb\b"],
+}
+HEARD_TEXT = {"board": "Company website", "listing": "Job board"}
+
+
+def heard_from(ctx=None):
+    """"board", "listing" or None for the job in ctx (answerer.table_context)."""
+    src = ((CTX if ctx is None else ctx).get("source") or "").lower()
+    kind = src.split("/")[0]
+    if kind in BOARD_SOURCES and "/" in src:
+        return "board"
+    if kind in LISTING_SOURCES:
+        return "listing"
+    return None
+
+
+def _how_heard(f):
+    """How you heard about the job: the source a row names itself (e.g. a
+    daily-picks row: LinkedIn, Glassdoor, Jobright, Handshake), else by where
+    the job was found: a hand-picked company board -> "Company website", a
+    GitHub tracker or Jobright -> "Job board" / "Internet search", else
+    preferences.how_did_you_hear. On a choice field, the closest option."""
+    opts = f.get("options") or []
+    row = (CTX.get("how_heard") or "").strip()
+    kind = heard_from()
+    if not opts:
+        return row or (HEARD_TEXT[kind] if kind else P["how_heard"])
+    if row:
+        hit = pick_option(row, opts)
+        if hit:
+            return hit
+    for rx in HEARD.get(kind, []):
+        hit = next((o for o in opts if re.search(rx, o, re.I)), None)
+        if hit:
+            return hit
+    return pick_option(P["how_heard"], opts)
+
+
+def _year_choice(f, year):
+    """A known year on a list of years that doesn't include it: the form's
+    "Other" option if it has one (that is the true answer), else needs you."""
+    opts = f.get("options") or []
+    if isinstance(year, NeedsHuman) or not opts or str(year) in opts:
+        return year
+    other = next((o for o in opts if re.match(r"\s*other\b", o, re.I)), None)
+    return other or NeedsHuman(f"{f.get('label', 'year')}: {year} is not among the options")
 
 
 def _filled(path, v):
@@ -437,10 +592,16 @@ def _today(f):
     return f"{d:%m/%d/%Y}"
 
 
-def resolve(field, form_fields=(), company=""):
+CTX = {}   # the job being answered (answerer.table_context), set by resolve()
+
+
+def resolve(field, form_fields=(), company="", ctx=None):
     """Deterministic value for `field`, or None to defer to the model.
     form_fields: every field on the page (GPA questions look for a separate
-    scale field). company: the employer, for "Have you worked at <company>?"."""
+    scale field). company: the employer, for "Have you worked at <company>?".
+    ctx: facts about this job (posted pay range, where it was found)."""
+    CTX.clear()
+    CTX.update(ctx or {})
     label = (field.get("label") or "").strip()
     if not label:
         return None

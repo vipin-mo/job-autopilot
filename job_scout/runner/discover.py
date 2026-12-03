@@ -138,6 +138,7 @@ def sponsor_check(jobs, policy=None, lookup=None):
         r = memo[c]
         j["sponsor_tier"], j["sponsor_evidence"] = r["tier"], r["evidence"]
         j["sponsor_match"] = {"name": r["matched_name"], "how": r["match"], "confidence": r["confidence"]}
+        j["cap_exempt_maybe"] = bool(r.get("cap_exempt_maybe"))
         action = sponsors.gate(r, policy)
         if action == "skip":
             skipped.append((j, f"H1B:{r['tier']} (SPONSOR_POLICY={policy})"))
@@ -215,7 +216,7 @@ def screen(page, j, failures):
         return None
     if e.get("page_error") and not form.looks_like_outage(txt):
         e["page_error"] = False
-    why = gate(e)
+    why = gate(e, cap_exempt=j.get("cap_exempt_maybe", False))
     if why == "PAGE_ERROR":  # outage page
         return _load_failed(j, failures, "page error / outage")
     failures.loaded(j)
@@ -380,6 +381,8 @@ def queue_entry(j, e):
         "score": e["fit_score"], "h1b_sponsorship": j.get("h1b_sponsorship", "unknown"),
         "sponsor_tier": j.get("sponsor_tier"), "sponsor_evidence": j.get("sponsor_evidence"),
         "sponsor_match": j.get("sponsor_match"),
+        **({"cap_exempt_maybe": True} if j.get("cap_exempt_maybe") else {}),
+        **({"how_heard": j["how_heard"]} if j.get("how_heard") else {}),   # a row that names its own source
         "red_flags": sorted(set((j.get("red_flags") or []) + e["red_flags"])),
         "source": j.get("source", ""), "url": j["url"],
         **({"short_url": j["short_url"]} if j.get("short_url") else {}),
@@ -420,7 +423,7 @@ def url_verdict(j, txt, eligibility=None, lookup=None, policy=None):
     e = eligibility(txt, j["company"], j["title"])
     if e.get("page_error") and not form.looks_like_outage(txt):
         e["page_error"] = False
-    why = gate(e)
+    why = gate(e, cap_exempt=j.get("cap_exempt_maybe", False))
     if why is None and e["fit_score"] < MIN_SCORE:
         why = f"fit score {e['fit_score']} < {MIN_SCORE}"
     rep["eligibility"], rep["gate"] = e, why
@@ -548,6 +551,20 @@ def main():
     todo, link_counts = resolve_short_links(todo, known, screened, links)
     off_store = off_site.load()
     n_off_new = off_site.add([j for j in screened if j.get("short_link_error")], links, off_store)
+    # company-site links to a Greenhouse job (?gh_jid=): converted ones are
+    # screened like any board job, from the run after they were found
+    moved = []
+    for j in off_site.to_screen(off_store):
+        off_store[j["from_off_site"]]["moved"] = dt.date.today().isoformat()
+        why = ("manual-only company" if manual_only.is_manual_only(j["company"]) else
+               NEEDS_SPONSOR and defense.reason(j["company"], j["title"]) or
+               ("already queued" if norm_url(j["url"]) in known else None))
+        print(f"from off-site: {j['company']} — {j['title']} -> {j['url']}" + (f" (not screened: {why})" if why else ""))
+        if not why:
+            moved.append(j)
+    todo += moved
+    for e in off_site.convert_gh(off_store, config.paths.search_config().get("greenhouse_boards", [])):
+        print(f"gh_jid: {e['company']} — {e['title']} is {e['greenhouse_url']} (screened next run)")
     print(f"short links: {link_counts['resolved']} resolved, {link_counts['retry']} retry next run, "
           f"{link_counts['gave_up']} given up; defense/clearance skipped: {len(defense_skipped)}, "
           f"flagged {defense.FLAG}: {len(defense_flagged)}")

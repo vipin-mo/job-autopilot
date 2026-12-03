@@ -141,3 +141,31 @@ def test_gpa_never_reaches_the_model():
     src = answerer._sources()
     assert '"gpa"' not in src and '"gpa_scale"' not in src
     assert '"school"' in src            # the rest of the education entry still goes
+
+
+SCORE_RULES = banned_claims.parse("""
+17 of 17 @ LOCKSTEP
+17/17 @ LOCKSTEP
+17 out of 17 @ LOCKSTEP
+17 of 17 @ retry loop
+17/17 @ retry loop
+17 out of 17 @ retry loop
+""")
+
+
+@pytest.mark.parametrize("text,banned", [
+    ("After the LOCKSTEP change the bot passed 17 of 17.", True),
+    ("After the LOCKSTEP change the bot passed 17/17.", True),
+    ("It went 17 out of 17 once the retry loop shipped.", True),
+    ("The earlier standard run passed 17/17.", False),                          # true where no scope is named
+    ("It passed 17 of 17 in March.\n\nLater I added a retry loop.", False),     # different paragraphs
+])
+def test_score_written_three_ways_each_needs_its_own_rule(text, banned):
+    assert bool(banned_claims.find(text, SCORE_RULES)) is banned
+
+
+def test_one_spelling_does_not_cover_the_others():
+    only = banned_claims.parse("17 of 17 @ LOCKSTEP")
+    assert banned_claims.find("passed 17 of 17 after LOCKSTEP", only)
+    assert not banned_claims.find("passed 17/17 after LOCKSTEP", only)
+    assert not banned_claims.find("passed 17 out of 17 after LOCKSTEP", only)

@@ -29,6 +29,9 @@ def test_high_school_fields(monkeypatch):
     assert t.resolve(F("High School Name", "textarea")) == "Example High School"
     years = F("Year of High School Graduation", "select", ["2014", "2015", "2016", "Other"])
     assert t.resolve(years) == "2016"
+    old = F("Year of High School Graduation", "select", ["2020", "2021", "Other"])
+    assert t.resolve(old) == "Other"                       # 2016 isn't listed: "Other" is the true answer
+    assert isinstance(t.resolve(F("High school graduation year", "select", ["2020", "2021"])), t.NeedsHuman)
     monkeypatch.setitem(t._HS, "high_school_grad_year", "TODO_OWNER")
     v = t.resolve(years)
     assert isinstance(v, t.NeedsHuman) and "high_school_grad_year" in v.why

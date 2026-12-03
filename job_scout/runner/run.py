@@ -25,6 +25,7 @@ from playwright.sync_api import sync_playwright
 
 from . import adapters, answerer, banned_claims, config, form, gmail, resume_file, workday
 import ats_hosts  # noqa: E402 — on sys.path via config
+import job_choices  # noqa: E402
 import defense  # noqa: E402
 import manual_only  # noqa: E402
 import needs_you  # noqa: E402
@@ -113,7 +114,18 @@ def ineligible_reason(job, posting_text):
     e = answerer.eligibility(posting_text, job["company"], job["title"])
     if e.get("page_error") and not form.looks_like_outage(posting_text):
         e["page_error"] = False  # healthy posting the model mis-flagged
-    return gate(e)
+    job["eligibility"] = e   # the answer table uses the posted pay range (salary questions)
+    return gate(e, cap_exempt=cap_exempt(job))
+
+
+def cap_exempt(job):
+    """True if the sponsor lookup labels the employer cap_exempt_maybe."""
+    if job.get("cap_exempt_maybe"):
+        return True
+    try:
+        return bool(sponsors.lookup(sponsors.name_for(job)).get("cap_exempt_maybe"))
+    except Exception:  # noqa: BLE001 — no sponsors.json: the usual pay rule
+        return False
 
 
 EXP_CAP_FLAG = "exp_cap_exceeded"
@@ -172,14 +184,22 @@ def experience_minimum(e, cap=None):
     return f"requires {need:g}+ years of experience (your cap is {cap:g})" + (f': "{quote[:150]}"' if quote else "")
 
 
-def gate(e):
+PAY_FLAG = "pay_below_min"
+
+
+def gate(e, cap_exempt=False):
     """Your rules over an eligibility() result: None = apply,
-    "CLOSED" = posting gone, else the human-readable reason to skip."""
+    "CLOSED" = posting gone, else the human-readable reason to skip.
+    cap_exempt (sponsor lookup cap_exempt_maybe): RUNNER_MIN_PAY doesn't
+    apply; low or unstated pay only adds the pay_below_min flag."""
     if e.get("page_error"):
         return "PAGE_ERROR"
     if not e.get("posting_available", True):
         return "CLOSED"
     pay = e["pay_max_annual_usd"]
+    pay_ok = pay is None and config.ALLOW_UNKNOWN_PAY or pay is not None and pay > config.MIN_PAY
+    if cap_exempt and not pay_ok:
+        e["red_flags"] = sorted(set((e.get("red_flags") or []) + [PAY_FLAG]))
     cap_why = experience_cap(e)
     min_why = experience_minimum(e)
     why = [r for ok, r in (
@@ -191,7 +211,7 @@ def gate(e):
         (not (NOT_US_PERSON and e.get("requires_us_person")),
          "posting requires a U.S. person (citizen / green card / ITAR-EAR export control)"),
         (not (NEEDS_SPONSOR and e["explicitly_no_sponsorship"]), "posting says no visa sponsorship"),
-        (pay is None and config.ALLOW_UNKNOWN_PAY or pay is not None and pay > config.MIN_PAY,
+        (pay_ok or cap_exempt,
          f"pay {'not stated' if pay is None else f'tops out at ${pay:,.0f}'} (need > ${config.MIN_PAY:,})"),
     ) if not ok]
     return f"{'; '.join(why)} — {e['evidence'][:200]}" if why else None
@@ -254,6 +274,18 @@ def left_ats(page, ad):
     if ats_hosts.ats_for(page.url) != ad.name:
         return f"form page left {ad.name}: now on {ats_hosts.hostname(page.url) or page.url[:80]}"
     return None
+
+
+def pick_resume(job, dest_dir):
+    """(upload path, text) of this job's résumé: the base PDF chosen with
+    `auto_apply.py resume-set` (job["resume"]), else profile.json resume_pdf.
+    TODO(Prompt 6): a tailored résumé goes through banned_claims.resume_or_base."""
+    src = job_choices.base_resume(job["resume"]) if job.get("resume") else config.RESUME
+    if not src.exists():
+        raise FileNotFoundError(f"résumé not found: {src}")
+    text = resume_file.text(src)
+    print(f"  résumé: {src.name}" + ("" if text else " (no text found: 'not on your résumé' questions need you)"))
+    return str(resume_file.upload_copy(src, dest_dir)), text
 
 
 def apply_one(page, job, run_dir, dry):
@@ -332,7 +364,7 @@ def apply_one(page, job, run_dir, dry):
 
     posting = form.page_text(page)
     ask = lambda fs: answerer.answer(fs, posting, job["company"], job["title"],  # noqa: E731
-                                     resume_text=job.get("resume_text"))
+                                     resume_text=job.get("resume_text"), job=job)
     answers, needs = ask(fields)
     passes = [{"fields": fields, "answers": answers, "needs": needs}]
     save = lambda: (run_dir / f"{job['slug']}-answers.json").write_text(json.dumps(  # noqa: E731
@@ -471,13 +503,7 @@ def main():
     print(f"{len(supported)} job(s) to run, {len(manual)} need you; artifacts in {run_dir}")
     # the uploaded copy is named "<First>_<Last>_Resume.pdf" (never "swe.pdf");
     # its text goes to the essay prompts, so they know what the employer has
-    # TODO(Prompt 6): per-job résumé choice replaces this one file.
-    upload_dir = Path(tempfile.mkdtemp(prefix="resume-"))
-    resume_upload = str(resume_file.upload_copy(config.RESUME, upload_dir))
-    resume_text = resume_file.text(config.RESUME)
-    if resume_text is None:
-        print(f"  note: no text for {config.RESUME.name} (no .txt/.docx found): "
-              "'not on your résumé' questions will need you")
+    upload_root = Path(tempfile.mkdtemp(prefix="resume-"))
 
     move_old_session()
     no_pw = config.get("RUNNER_NO_PASSWORD") == "1"
@@ -497,8 +523,8 @@ def main():
                 break
             job["slug"] = "".join(c if c.isalnum() else "-" for c in f"{job['company']}-{job['title']}")[:80]
             job["form_url"] = adapters.for_url(job["url"]).form_url(job["url"])
-            job["resume_file"], job["resume_text"] = resume_upload, resume_text
             print(f"- {job['company']} — {job['title']}")
+            job["resume_file"], job["resume_text"] = pick_resume(job, upload_root / job["slug"])
             page = ctx.new_page()
             try:
                 if apply_one(page, job, run_dir, args.dry_run) == "submitted":
@@ -518,7 +544,7 @@ def main():
         except Exception:
             pass
         ctx.close()
-    shutil.rmtree(upload_dir, ignore_errors=True)
+    shutil.rmtree(upload_root, ignore_errors=True)
 
     if manual:
         lines = [f"- [ ] **{j['company']}** — {j['title']} [{j['ats']}]\n      {j['url']}" for j in manual]

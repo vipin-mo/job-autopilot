@@ -287,8 +287,10 @@ listed in `data/defense.md`.
 A short link that ends on a careers site that isn't a known ATS (a company
 site, iCIMS, Oracle, ...) is never opened for applying. Those jobs are ranked
 in `data/off_site.md` for you: sponsor tier (h1b_declining one step lower),
-then fit score, then newest; jobs screening ruled out come last, and
-postings older than `MAX_POSTING_AGE_DAYS` are left out. Up to
+then posted date (the page's own date once screening has read it), then fit
+score; jobs screening ruled out come last and closed postings drop out.
+Postings older than `MAX_POSTING_AGE_DAYS` are left out, except on your
+`off_site_hosts`, which stay listed whatever the tracker's date says. Up to
 `OFF_SITE_SCREEN_MAX` per run get a fit score, only on hosts you list in
 `search.json` `"off_site_hosts"` (e.g. a company's own careers domain):
 read-only, in a fresh browser, page text only, never a form.
@@ -366,7 +368,7 @@ flags: `approve --top` skips them, but you can still approve by number.
 | `RUNNER_SCREEN_MODEL` | `claude-sonnet-5-5` | Model for eligibility screening (one call per posting) |
 | `RUNNER_EFFORT` | `medium` | API effort level |
 | `JOB_DAILY_CAP` | `10` | Max submissions per day |
-| `RUNNER_MIN_PAY` | `120000` | Skip postings whose stated pay tops out at or below this |
+| `RUNNER_MIN_PAY` | `100000` | Skip postings whose stated pay tops out at or below this (not cap_exempt_maybe employers: those are kept, flagged pay_below_min) |
 | `RUNNER_ALLOW_UNKNOWN_PAY` | `1` | Apply when no pay is stated |
 | `RUNNER_MIN_SCORE` | `40` | Minimum fit score to queue |
 | `RUNNER_DISCOVER_MAX` | `60` | Postings screened per pass |

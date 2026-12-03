@@ -82,3 +82,12 @@ def test_government_employment_is_never_guessed():
                   "state-owned enterprise, or publicly-funded institution?"}
     v = t.resolve(f, [f])
     assert isinstance(v, t.NeedsHuman) and "government_employment" in v.why
+
+
+def test_a_lone_yes_checkbox_gets_its_question(chromium_page):
+    chromium_page.set_content("""<ul><li><div class="text">The two roles have different applications. Please
+      confirm that your answer above matches the role you are applying for.</div>
+      <ul><li><label><input type="checkbox" name="c1">Yes</label></li></ul></li></ul>""")
+    f = chromium_page.evaluate(form.EXTRACT_JS)[0]
+    assert f["kind"] == "checkbox" and f["label"].startswith("The two roles have different applications.")
+    assert f["label"].endswith(" — Yes")
