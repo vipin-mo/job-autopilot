@@ -284,7 +284,7 @@ def answer(fields, posting_text, company, title):
     """
     answers, remaining, needs = {}, [], []
     for f in fields:
-        v = answers_table.resolve(f, fields)
+        v = answers_table.resolve(f, fields, company)
         if isinstance(v, answers_table.NeedsHuman):  # the table knows it can't answer this
             if f.get("required"):
                 needs.append({"id": f["id"], "question": f["label"], "why": v.why})

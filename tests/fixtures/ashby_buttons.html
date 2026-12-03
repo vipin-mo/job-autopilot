@@ -1,0 +1,33 @@
+<!doctype html>
+<!-- Made-up copy of an Ashby application form's structure (no real employer):
+     toggle buttons upper-cased by CSS, required "*" drawn by CSS ::after,
+     a hidden checkbox inside each button group, aria-pressed toggled on click. -->
+<html><head><style>
+  ._req_x1::after { content: "*"; color: red; }
+  ._btn_x2 { text-transform: uppercase; }
+  ._hidden_x3 { position: absolute; opacity: 0; width: 0; height: 0; }
+</style></head><body>
+<form>
+  <div data-field-path="name"><label class="_heading _req_x1" for="name">Full Name</label>
+    <input id="name" type="text"></div>
+  <div data-field-path="email"><label class="_heading _req_x1" for="email">Email</label>
+    <input id="email" type="email"></div>
+  <div data-field-path="q1"><label class="_heading _req_x1 question-title" for="q1">Will you require company sponsorship now or in the future?</label>
+    <div><p>This includes initial work permits.</p></div>
+    <div class="_yesno"><button type="button" class="_btn_x2" aria-pressed="false" data-option="yes">Yes</button><button type="button" class="_btn_x2" aria-pressed="false" data-option="no">No</button><input type="checkbox" class="_hidden_x3" tabindex="-1" name="q1"></div></div>
+  <div data-field-path="q2"><label class="_heading _req_x1 question-title" for="q2">Have you worked at Globex in the past?</label>
+    <div class="_yesno"><button type="button" class="_btn_x2" aria-pressed="false" data-option="yes">Yes</button><button type="button" class="_btn_x2" aria-pressed="false" data-option="no">No</button><input type="checkbox" class="_hidden_x3" tabindex="-1" name="q2"></div></div>
+  <div data-field-path="q3"><label class="_heading question-title" for="q3">Would you like to join our talent newsletter?</label>
+    <div class="_yesno"><button type="button" class="_btn_x2" aria-pressed="false" data-option="yes">Yes</button><button type="button" class="_btn_x2" aria-pressed="false" data-option="no">No</button></div></div>
+  <div data-field-path="q4"><label class="_heading _req_x1 question-title" for="q4">Preferred team size</label>
+    <div class="_seg"><button type="button" aria-pressed="false">Small</button><button type="button" aria-pressed="false">Medium</button><button type="button" aria-pressed="false">Large</button></div></div>
+  <button type="submit">Submit Application</button>
+</form>
+<script>
+  document.querySelectorAll("button[aria-pressed]").forEach((b) => b.addEventListener("click", () => {
+    b.parentElement.querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", x === b ? "true" : "false"));
+    const cb = b.parentElement.querySelector("input[type=checkbox]");
+    if (cb) cb.checked = b.dataset.option === "yes";
+  }));
+</script>
+</body></html>

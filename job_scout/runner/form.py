@@ -246,7 +246,10 @@ def fill(page, f, value):
             except Exception:  # styled inputs: click the visible label instead
                 opt.evaluate("e => (e.labels && e.labels[0] || e).click()")
     elif k == "yesno":
-        el.get_by_role("button", name=value, exact=True).click()
+        # match the button's own text, any case (CSS may upper-case what's shown)
+        btn = el.locator("button").filter(has_text=re.compile(rf"^\s*{re.escape(str(value))}\s*$", re.I))
+        btn.first.click(timeout=5000)
+        page.wait_for_timeout(300)
     elif k == "combobox":
         el.click()
         el.fill(str(value)) if el.evaluate("e => e.tagName") == "INPUT" else page.keyboard.type(str(value))
@@ -263,6 +266,16 @@ def fill(page, f, value):
             near.first.click(timeout=5000)
     else:
         raise ValueError(f"unsupported kind {k}")
+
+
+# True when the button whose text is the value shows as chosen: aria-pressed /
+# aria-checked = "true", else a selected/active class. No state at all -> False.
+YESNO_STATE_JS = """(box, v) => {
+    const b = [...box.querySelectorAll('button')].find(x => x.textContent.trim().toLowerCase() === v.trim().toLowerCase());
+    if (!b) return false;
+    for (const a of ['aria-pressed', 'aria-checked']) if (b.hasAttribute(a)) return b.getAttribute(a) === 'true';
+    return /(^|[\\s_-])(selected|active|pressed|checked)/i.test(b.className || '');
+}"""
 
 
 def verify(page, f, value):
@@ -297,7 +310,9 @@ def verify(page, f, value):
         if k == "wd_multiselect":
             box = el.locator("xpath=ancestor::*[starts-with(@data-automation-id,'formField')][1]")
             return box.locator("[data-automation-id='selectedItem']").count() > 0
-        return True  # yesno: no reliable generic read-back
+        if k == "yesno":
+            return el.evaluate(YESNO_STATE_JS, str(value))
+        return True
     except Exception:
         return False
 

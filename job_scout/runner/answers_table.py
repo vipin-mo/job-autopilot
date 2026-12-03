@@ -260,6 +260,11 @@ RULES = [
      r"days per week in|commute to", lambda f: P["willing"]),
     (r"desired (annual |base )?salary|salary (expectation|requirement)|compensation expectation|"
      r"expected (salary|compensation)", lambda f: P["salary"]),
+    # employed by a government / the military / a state-owned or publicly funded
+    # body: a judgment call (is a university job "publicly funded"?), so only
+    # your standing answer is used. Before the veteran rule ("military").
+    (r"(employed|worked) (by|for|at) .{0,80}(government|military|state-owned|publicly[- ]funded)|"
+     r"government (official|employee|entity)", lambda f: _government(f)),
     # relatives / prior employment
     (r"relative|personal relation|blood relation|know anyone|family member.*employ", lambda f: P["relatives"]),
     (r"previously (worked|employed)|former employee|current or former|worked (for|at) (us|this)",
@@ -297,6 +302,12 @@ def _schedule(f):
             if re.search(pat, o, re.I):
                 return o
     return None
+
+
+def _government(f):
+    v = _S.get("government_employment")
+    return v if v not in (None, "") else NeedsHuman(
+        "government/military employment: add standing_answers.government_employment to profile.json")
 
 
 def _gender(f):
@@ -364,13 +375,16 @@ def _today(f):
     return f"{d:%m/%d/%Y}"
 
 
-def resolve(field, form_fields=()):
+def resolve(field, form_fields=(), company=""):
     """Deterministic value for `field`, or None to defer to the model.
     form_fields: every field on the page (GPA questions look for a separate
-    scale field)."""
+    scale field). company: the employer, for "Have you worked at <company>?"."""
     label = (field.get("label") or "").strip()
     if not label:
         return None
+    if company and field.get("kind") != "textarea" and re.search(
+            rf"\b(worked|been employed|work(ed)? as an? \w+) (at|for|by) {re.escape(company)}\b", label, re.I):
+        return _shape(field, P["prev_employed"])
     # Essays are never table-answered: a keyword anywhere in a long prompt ("open
     # source") once put "LinkedIn" into a required 200-word essay.
     if field.get("kind") == "textarea":
@@ -379,23 +393,29 @@ def resolve(field, form_fields=()):
         return _gpa(field, list(form_fields))
     for rx, fn in COMPILED:
         if rx.search(label):
-            val = fn(field)
-            if val in (None, ""):
-                return val if val == "" else None
-            kind, opts = field["kind"], field.get("options") or []
-            if kind in ("select", "radio", "yesno", "wd_select") or (kind == "combobox" and opts):
-                return pick_option(str(val), opts)
-            if kind == "checkbox":
-                if isinstance(val, bool):
-                    return val
-                v = str(val).strip().lower()
-                if v in ("yes", "true", "agree") or v.startswith("i consent"):
-                    return True
-                if v in ("no", "false", "not a protected veteran"):
-                    return False
-                return None  # a specific value (e.g. "Asian") can't map to a lone checkbox -> defer
-            if kind == "checkbox_group":
-                picked = pick_option(str(val), opts)
-                return [picked] if picked else None
-            return str(val)
+            return _shape(field, fn(field))
     return None
+
+
+def _shape(field, val):
+    """A rule's canonical value, mapped onto the field's kind and options."""
+    if isinstance(val, NeedsHuman):
+        return val
+    if val in (None, ""):
+        return val if val == "" else None
+    kind, opts = field["kind"], field.get("options") or []
+    if kind in ("select", "radio", "yesno", "wd_select") or (kind == "combobox" and opts):
+        return pick_option(str(val), opts)
+    if kind == "checkbox":
+        if isinstance(val, bool):
+            return val
+        v = str(val).strip().lower()
+        if v in ("yes", "true", "agree") or v.startswith("i consent"):
+            return True
+        if v in ("no", "false", "not a protected veteran"):
+            return False
+        return None  # a specific value (e.g. "Asian") can't map to a lone checkbox -> defer
+    if kind == "checkbox_group":
+        picked = pick_option(str(val), opts)
+        return [picked] if picked else None
+    return str(val)
