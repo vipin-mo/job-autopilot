@@ -17,6 +17,7 @@ import re
 
 from . import config
 from .config import paths
+from company_key import company_key, load_aliases  # noqa: E402 — job_scout/ is on sys.path via config
 
 PROF = paths.profile()
 _I, _W, _PREF = PROF["identity"], PROF["work_auth"], PROF["preferences"]
@@ -41,10 +42,34 @@ P = {
     "authorized_now": _W.get("currently_authorized") or _W.get("authorized_to_work", "Yes"),
     "reside": _W.get("resides_in_country", "Yes"), "visa": _W.get("visa_status", ""),
     "clearance": _W.get("security_clearance", "No"), "us_person": _W.get("us_person_itar", "No"),
-    "relatives": _S.get("relatives_at_company", "No"), "prev_employed": _S.get("previously_employed", "No"),
+    "relatives": _S.get("relatives_at_company", "No"),
 }
 EMPLOYMENT, EDUCATION = PROF.get("employment", []), PROF.get("educationEntries", [])
 _HS = PROF.get("education", {})
+_ALIASES = load_aliases()
+
+
+def employer_key(name):
+    """company_key(), also ignoring Indian-style legal suffixes ("Pvt. Ltd.")."""
+    k = company_key(name or "", _ALIASES)
+    return company_key(re.sub(r"\s+(pvt|private)$", "", k), _ALIASES)
+
+
+def _employer_names(entries):
+    out = []
+    for e in entries:
+        c = e.get("company") or ""
+        out += [re.sub(r"\s*\([^)]*\)", "", c).strip(), *re.findall(r"\(([^)]+)\)", c)]
+    return [n for n in out if n]
+
+
+# Your past employers (profile.json employment): "have you worked at X?" -> Yes only for these
+PAST_EMPLOYERS = _employer_names(EMPLOYMENT)
+
+
+def worked_at(company, employers=None):
+    k = employer_key(company)
+    return bool(k) and any(employer_key(n) == k for n in (PAST_EMPLOYERS if employers is None else employers))
 LANGUAGES = [x for x in PROF.get("languages") or [] if isinstance(x, dict) and x.get("name")]
 # a language question: "languages", or one of your languages named with a level word
 LANGUAGE_RX = r"\blanguages?\b" + ("|(?=.*\\b(" + "|".join(re.escape(x["name"]) for x in LANGUAGES) +
@@ -313,7 +338,7 @@ RULES = [
     # relatives / prior employment
     (r"relative|personal relation|blood relation|know anyone|family member.*employ", lambda f: P["relatives"]),
     (r"previously (worked|employed)|former employee|current or former|worked (for|at) (us|this)",
-     lambda f: P["prev_employed"]),
+     lambda f: _prev_employed()),
     # EEO / self-identification
     (r"gender identity|^gender$|^sex$|\bgender\b", lambda f: _gender(f)),
     (r"\brace\b|racial|ethnic", lambda f: _race(f)),
@@ -527,6 +552,31 @@ def _locations(f):
     return picked if f["kind"] == "checkbox_group" else picked[0]
 
 
+def _prev_employed():
+    """Worked for THIS employer before (the form's company)?"""
+    company = CTX.get("company")
+    if not company:
+        return NeedsHuman("prior employment: the form's company is unknown")
+    return "Yes" if worked_at(company) else "No"
+
+
+# "Have you (ever) worked at / been employed by X ...?" -> X
+WORKED_AT_RX = re.compile(r"\b(?:have you|did you)\s+(?:ever\s+)?(?:previously\s+)?(?:worked|been employed)\s+"
+                          r"(?:at|for|by)\s+(.+?)(?=\s+(?:in|as|before|previously|during|or any)\b|[,?(]|$)", re.I)
+
+
+def asked_employer(label, company=""):
+    """The employer a "have you worked at X?" question names, when X is the
+    form's company or one of your past employers; else None (other rules)."""
+    m = WORKED_AT_RX.search(label or "")
+    if not m:
+        return None
+    x = m.group(1).strip()
+    if company and employer_key(x) == employer_key(company):
+        return company
+    return x if worked_at(x) else None
+
+
 def _government(f):
     v = _S.get("government_employment")
     return v if v not in (None, "") else NeedsHuman(
@@ -611,9 +661,11 @@ def resolve(field, form_fields=(), company="", ctx=None):
     label = (field.get("label") or "").strip()
     if not label:
         return None
-    if company and field.get("kind") != "textarea" and re.search(
-            rf"\b(worked|been employed|work(ed)? as an? \w+) (at|for|by) {re.escape(company)}\b", label, re.I):
-        return _shape(field, P["prev_employed"])
+    if company:
+        CTX["company"] = company
+    named = asked_employer(label, company) if field.get("kind") != "textarea" else None
+    if named:
+        return _shape(field, "Yes" if worked_at(named) else "No")
     # Essays are never table-answered: a keyword anywhere in a long prompt ("open
     # source") once put "LinkedIn" into a required 200-word essay.
     # (A short single-fact box such as "High School Name" is
