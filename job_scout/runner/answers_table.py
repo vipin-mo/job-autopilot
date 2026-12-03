@@ -328,7 +328,8 @@ RULES = [
     (r"consent|i agree|i certify|i acknowledge|terms and conditions|privacy (policy|notice)|"
      r"do you consent", lambda f: _consent(f)),
     (r"text message|sms|opt[- ]?in|newsletter|talent (community|network)|marketing", lambda f: _optout(f)),
-    (r"how did you (hear|find out|learn)|^\s*(lead |candidate )?source\b|referral source|where did you (find|hear)", lambda f: P["how_heard"]),
+    (r"how (did )?you (hear|heard|find out|found out|learn|learned)|^\s*(lead |candidate )?source\b|referral source|"
+     r"where (did )?you (find|found|hear|heard)", lambda f: _how_heard(f)),
     (r"today'?s date|date of signature|signature date|^date\b", lambda f: _today(f)),
 ]
 COMPILED = [(re.compile(rx, re.I), fn) for rx, fn in RULES]
@@ -434,6 +435,50 @@ def _salary(f):
         if len(nums) == 1 and re.search(r"under|less than|below|up to", o, re.I) and v < nums[0]:
             return o
     return NeedsHuman(f"salary {want}: no matching option")
+
+
+BOARD_SOURCES = ("greenhouse", "ashby", "lever")      # search.json boards you picked by hand
+LISTING_SOURCES = ("tracker", "html_table", "jobright")
+HEARD = {  # where the job came from -> what to say, best first (each a regex over the options)
+    "board": [r"company('?s)? (web)?site|careers? (page|site)|company careers|employer('?s)? (web)?site|"
+              r"official (web)?site|company website", r"\bwebsite\b|\bcareers?\b"],
+    "listing": [r"job (board|site|search (site|engine))|online job", r"internet|online search|search engine|"
+                r"\bonline\b|\bweb\b"],
+}
+HEARD_TEXT = {"board": "Company website", "listing": "Job board"}
+
+
+def heard_from(ctx=None):
+    """"board", "listing" or None for the job in ctx (answerer.table_context)."""
+    src = ((CTX if ctx is None else ctx).get("source") or "").lower()
+    kind = src.split("/")[0]
+    if kind in BOARD_SOURCES and "/" in src:
+        return "board"
+    if kind in LISTING_SOURCES:
+        return "listing"
+    return None
+
+
+def _how_heard(f):
+    """How you heard about the job: the source a row names itself (e.g. a
+    daily-picks row: LinkedIn, Glassdoor, Jobright, Handshake), else by where
+    the job was found: a hand-picked company board -> "Company website", a
+    GitHub tracker or Jobright -> "Job board" / "Internet search", else
+    preferences.how_did_you_hear. On a choice field, the closest option."""
+    opts = f.get("options") or []
+    row = (CTX.get("how_heard") or "").strip()
+    kind = heard_from()
+    if not opts:
+        return row or (HEARD_TEXT[kind] if kind else P["how_heard"])
+    if row:
+        hit = pick_option(row, opts)
+        if hit:
+            return hit
+    for rx in HEARD.get(kind, []):
+        hit = next((o for o in opts if re.search(rx, o, re.I)), None)
+        if hit:
+            return hit
+    return pick_option(P["how_heard"], opts)
 
 
 def _filled(path, v):

@@ -382,6 +382,7 @@ def queue_entry(j, e):
         "sponsor_tier": j.get("sponsor_tier"), "sponsor_evidence": j.get("sponsor_evidence"),
         "sponsor_match": j.get("sponsor_match"),
         **({"cap_exempt_maybe": True} if j.get("cap_exempt_maybe") else {}),
+        **({"how_heard": j["how_heard"]} if j.get("how_heard") else {}),   # a row that names its own source
         "red_flags": sorted(set((j.get("red_flags") or []) + e["red_flags"])),
         "source": j.get("source", ""), "url": j["url"],
         **({"short_url": j["short_url"]} if j.get("short_url") else {}),

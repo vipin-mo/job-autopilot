@@ -249,6 +249,9 @@ def cmd_next(args):
             "url": j["url"], "company": j["company"], "title": j["title"],
             "ats": ats(j["url"]), "score": j["score"],
             "red_flags": j.get("red_flags") or [],
+            # what the answer rules need: where it was found, a row's own source
+            "source": j.get("source", ""),
+            **{k: j[k] for k in ("how_heard", "cap_exempt_maybe") if j.get(k)},
             "previous_attempts": attempts(log, nu),
         })
     print(json.dumps({"budget_today": budget, "submitted_today": done_today,
