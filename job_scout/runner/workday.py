@@ -19,6 +19,7 @@ import ats_hosts  # noqa: E402 — on sys.path via config
 
 NO_CREDS = "Workday sign-in needed and ATS_EMAIL/ATS_PASSWORD are not set in .env"
 NO_LOGIN = "no live Workday session (RUNNER_NO_PASSWORD on) — do one normal sign-in pass to refresh it"
+DRY_NO_ACCOUNT = "dry-run: no account, would create"
 # account (ats_hosts.workday_account: host, or host/tenant) -> {"created": date}; no secrets
 ACCOUNTS = config.RUNS_DIR / "workday_accounts.json"
 A = lambda aid: f'[data-automation-id="{aid}"]'  # noqa: E731
@@ -542,6 +543,12 @@ def _authenticate(page, host, tenant, account, back_to_form, shot, dry=False):
         return NO_LOGIN
     if not (email and pw):
         return NO_CREDS
+    # A dry run signs in only to an account we know exists (created by the
+    # runner, a per-tenant password, or past emails from this tenant): an
+    # attempt on a missing account is a real failed sign-in on the employer's
+    # site, and repeated ones can lock the email out.
+    if dry and not (account in _accounts() or per_tenant or _had_account(tenant)):
+        return DRY_NO_ACCOUNT
     if _visible(page, A("SignInWithEmailButton")):
         _click(page, "SignInWithEmailButton")
         page.wait_for_timeout(2000)
@@ -574,7 +581,7 @@ def _authenticate(page, host, tenant, account, back_to_form, shot, dry=False):
                 f"{pw_key} in .env, reset it to ATS_PASSWORD, or enable "
                 f"RUNNER_AUTO_RESET_PASSWORD. ({err[:80]})")
 
-    if dry:
+    if dry:  # (not reached: a dry run with no known account stops before signing in)
         return f"dry-run: would create a {tenant} Workday account for ATS_EMAIL (not done in a dry run)"
     since = time.time()
     _create(page, email, pw, account)
@@ -700,7 +707,8 @@ def apply(page, job, dry, record, shot, inflight, dump=lambda tag, data: None, r
                 # TODO(Prompt 6): when this uploads a per-job tailored résumé, first call
                 # banned_claims.resume_or_base(tailored_text, tailored_pdf, base_pdf) and upload
                 # what it returns (the base résumé if any tailored line repeats a banned claim).
-                page.locator(A("file-upload-input-ref")).first.set_input_files(str(config.RESUME))
+                page.locator(A("file-upload-input-ref")).first.set_input_files(
+                    job.get("resume_file") or str(config.RESUME))
                 page.wait_for_timeout(8000)  # Workday parses the résumé into later steps
                 uploaded = True
             elif attached > 0:  # resumed draft: keep one résumé, delete duplicates
@@ -724,17 +732,33 @@ def apply(page, job, dry, record, shot, inflight, dump=lambda tag, data: None, r
         if bot_q:
             return record(job["url"], "blocked", f"bot/human check, apply by hand: {bot_q[0][:150]}", dry)
         if fields:
-            answers, needs = answerer.answer(fields, posting, job["company"], job["title"])
-            dump(f"step{len(seen_steps)}-{re.sub(r'[^a-z0-9]+', '-', step.lower())}",
-                 {"step": step, "fields": fields, "answers": answers, "needs": needs})
+            ask = lambda fs: answerer.answer(fs, posting, job["company"], job["title"],  # noqa: E731
+                                             resume_text=job.get("resume_text"))
+            answers, needs = ask(fields)
+            passes = [{"fields": fields, "answers": answers, "needs": needs}]
             if needs:
+                dump(f"step{len(seen_steps)}-{re.sub(r'[^a-z0-9]+', '-', step.lower())}",
+                     {"step": step, "fields": fields, "answers": answers, "needs": needs})
                 shot(f"needs-{len(seen_steps)}")
                 qs = "; ".join(n["question"][:120] for n in needs[:5])
                 return record(job["url"], "blocked", f"needs you ({step}): {qs}", dry)
             unfilled = form.fill_all(page, fields, answers)
+            unfilled += form.fill_new_fields(page, fields, ask, passes)
+            dump(f"step{len(seen_steps)}-{re.sub(r'[^a-z0-9]+', '-', step.lower())}",
+                 {"step": step, "fields": fields, "answers": answers, "needs": needs, "passes": passes})
+            later = [n for ps in passes[1:] for n in ps["needs"]]
+            if later:
+                shot(f"needs-{len(seen_steps)}")
+                return record(job["url"], "blocked", f"needs you ({step}): "
+                              + "; ".join(n["question"][:120] for n in later[:5]), dry)
             if unfilled:
                 shot(f"unfilled-{len(seen_steps)}")
                 return record(job["url"], "failed", f"could not fill ({step}): " + "; ".join(unfilled), dry)
+        missing = form.unanswered_required(page)   # final check on this step, whatever extract.js read
+        if missing:
+            shot(f"required-{len(seen_steps)}")
+            return record(job["url"], "blocked", f"required field unanswered ({step}): "
+                          + "; ".join(m[:120] for m in missing), dry)
         if not _visible(page, A("pageFooterNextButton"), timeout=8000):
             shot(f"no-next-{len(seen_steps)}")
             return record(job["url"], "failed", f"no Next/Save button on step {step!r}", dry)

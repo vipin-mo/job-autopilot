@@ -448,7 +448,9 @@ def clean_cell(s):
 
 def fetch_tracker(url):
     """Parse markdown pipe tables: | company | role | location | ... | link |
-    Link may be a markdown [text](url) or an HTML <a href="url"> (vanshb03-style)."""
+    Link may be a markdown [text](url) or an HTML <a href="url"> (vanshb03-style).
+    A 🔒 where the link would be means the listing is closed: skipped, like
+    the HTML tables do (it used to come through with no URL and get marked seen)."""
     out = []
     page = get(url)
     citizen = us_flag_means_citizenship(page)
@@ -462,6 +464,8 @@ def fetch_tracker(url):
             date_col = next((i for i, n in enumerate(names) if n in ("age", "date posted", "date", "posted")), None)
             continue
         if len(cells) < 3 or cells[0].lower() in (":-", "---", ""):
+            continue
+        if "\U0001F512" in "|".join(cells[3:]):  # 🔒 instead of a link: closed, skip (never marked seen)
             continue
         company = clean_cell(cells[0])
         title_cell, loc = cells[1], cells[2]

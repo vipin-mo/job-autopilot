@@ -284,6 +284,26 @@ it skips defense / clearance jobs: companies in `"defense_companies"`, or
 titles that mention a clearance, government or defense work. Those are
 listed in `data/defense.md`.
 
+A short link that ends on a careers site that isn't a known ATS (a company
+site, iCIMS, Oracle, ...) is never opened for applying. Those jobs are ranked
+in `data/off_site.md` for you: sponsor tier (h1b_declining one step lower),
+then fit score, then newest; jobs screening ruled out come last, and
+postings older than `MAX_POSTING_AGE_DAYS` are left out. Up to
+`OFF_SITE_SCREEN_MAX` per run get a fit score, only on hosts you list in
+`search.json` `"off_site_hosts"` (e.g. a company's own careers domain):
+read-only, in a fresh browser, page text only, never a form.
+
+Every screening result (eligibility fields and the gate reason) is appended
+to `data/screened.jsonl`, so a skip can be checked later.
+
+**Before submit** (every ATS, and every Workday step), a check that doesn't
+depend on the form reader finds each question the page marks required
+(`*`, a required class, `required` / `aria-required`) and blocks the job if
+any has no value: `required field unanswered: <label>`. Questions that only
+appear after an answer get up to 3 more passes. The résumé is uploaded as
+`<First>_<Last>_Resume.pdf`, and essay prompts see its text, so "something
+not on your résumé" answers use something that isn't on it.
+
 `review` shows `H1B:<tier> (evidence)` on each line, plus `E-Verify:?` until
 you record `yes` (STEM OPT extensions need an E-Verify employer).
 `no_h1b_history` and `no_opt` (the posting rejects OPT/CPT/F-1) are gating
@@ -355,6 +375,7 @@ flags: `approve --top` skips them, but you can still approve by number.
 | `MAX_POSTING_AGE_DAYS_BOARDS` | `60` | Same for your own Greenhouse/Ashby/Lever boards |
 | `RUNNER_MAX_LOAD_FAILS` | `3` | Runs a posting's page may fail to load before it goes to `data/needs_you.md` |
 | `SHORT_LINK_MAX_FAILS` | `3` | Runs a tracker short link may fail to resolve before it goes to `data/needs_you.md` |
+| `OFF_SITE_SCREEN_MAX` | `10` | Off-site jobs (hosts in `off_site_hosts`) fit-scored per run, read-only |
 | `RUNNER_AUTO_APPROVE_DISCOVERED` | `0` | `1` = approve what passes screening automatically (never a job with a gating flag) |
 | `SPONSOR_POLICY` | `balanced` | `strict`: skip no-record and `deny` companies; `balanced`: skip `deny`, flag no-record ones `no_h1b_history`; `off`: info only |
 | `SPONSOR_STRONG_USCIS` / `SPONSOR_STRONG_LCA` | `5` / `10` | `strong` needs both, in the same latest-2-FY window: this many USCIS initial approvals and tech LCAs |

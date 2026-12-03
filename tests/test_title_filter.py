@@ -11,6 +11,11 @@ import manual_only
 LOC = "San Francisco, CA"
 
 TITLES = [  # (title, expected keep)
+    ("Technical Sourcer - Data Science/Machine Learning", False),
+    ("Talent Acquisition Partner, Engineering", False),
+    ("Recruiting Coordinator, Early Career", False),
+    ("Software Engineer, Recruiting Platform", True),
+    ("Software Engineer II - Supply Chain Sourcing Core", True),
     ("Software Engineer, New Grad", True),
     ("Machine Learning Engineer I", True),
     ("Machine Learning Engineer II", True),
@@ -80,7 +85,7 @@ ALL = TITLES + [(t, False) for t in NON_SOFTWARE] + MORE
 
 
 def test_counts():
-    assert len(TITLES) == 30 and len(NON_SOFTWARE) == 10 and len(MORE) == 16
+    assert len(TITLES) == 35 and len(NON_SOFTWARE) == 10 and len(MORE) == 16
 
 
 def test_print_table():
@@ -197,3 +202,16 @@ def test_fetch_diverts_manual_only(monkeypatch, tmp_path):
     out = json.loads((tmp_path / "raw" / "latest.json").read_text())
     assert [j["company"] for j in out["jobs"]] == ["Acme"]
     assert list(manual_only.load()) == ["https://job-boards.greenhouse.io/globex/jobs/1"]
+
+
+@pytest.mark.parametrize("loc,keep", [
+    ("Remote — AU-Sydney, New South Wales, Australia", False),   # "us" inside "Australia"
+    ("Remote — Vienna, Austria", False),
+    ("Remote — Remote United States, United States", True),
+    ("Remote - US", True),
+    ("Remote (U.S.)", True),
+    ("Remote, North America", True),
+    ("Remote", True),
+])
+def test_remote_locations_need_a_whole_word_us(loc, keep):
+    assert fetch_jobs.keep("Software Engineer, New Grad", loc) is keep

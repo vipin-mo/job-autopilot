@@ -11,6 +11,7 @@
   "github": "https://github.com/alex-doe-example",
   "website": ""
  },
+ "most_recent_employer": "Example Corp",
  "current_company": "Example University",
  "work_auth": {
   "authorized_to_work": "Yes",
@@ -27,13 +28,15 @@
   "salary_rule": "If the posting's range tops out below 150000, enter the top of their range instead.",
   "start_date": "06/01/2027",
   "how_did_you_hear": "LinkedIn",
-  "default_skill": "Python"
+  "default_skill": "Python",
+  "preferred_locations": ["Seattle", "SF Bay Area", "New York", "Remote (US)"]
  },
  "standing_answers": {
   "relatives_at_company": "No",
   "previously_employed": "No",
   "agree_to_consents": true,
-  "marketing_opt_in": false
+  "marketing_opt_in": false,
+  "offer_deadlines": "No"
  },
  "eeo": {
   "_comment": "Use \"decline\" for any item to pick the 'I don't wish to answer' option. Lists = preferred option names in order.",
@@ -51,6 +54,7 @@
    "start": "06/2022", "end": "08/2025", "current": false,
    "description": "Built backend services and an internal ML evaluation tool. (Keep this matching your résumé.)"}
  ],
+ "education": {"high_school_name": "Example High School", "high_school_grad_year": "2016"},
  "educationEntries": [
   {"school": "Example University", "schoolOptions": ["The Example University"],
    "degree": "Master's Degree",

@@ -32,13 +32,14 @@
   };
   // Question text for a group of options (radio/checkbox/yes-no): the first
   // line of the nearest ancestor's text that isn't one of the options.
-  const NOISE = new Set(["Clear selection", "Yes", "No", "*"]);
+  // (compared lower-cased: CSS text-transform can make innerText "YES")
+  const NOISE = new Set(["clear selection", "yes", "no", "*"]);
   const questionFor = (container, options) => {
-    const opts = new Set(options.map(clean));
+    const opts = new Set(options.map((o) => clean(o).toLowerCase()));
     let node = container;
     for (let i = 0; i < 6 && node; i++, node = node.parentElement) {
       const lines = (node.innerText || "").split("\n").map(clean)
-        .filter((l) => l && !opts.has(l) && !NOISE.has(l));
+        .filter((l) => l && !opts.has(l.toLowerCase()) && !NOISE.has(l.toLowerCase()));
       if (lines.length) return lines[0];
     }
     return "";
@@ -48,9 +49,16 @@
     while (a && !els.every((e) => a.contains(e))) a = a.parentElement;
     return a;
   };
+  // A label marks its question required with a trailing "*", a "required"
+  // class, or a "*" drawn by CSS (::after / ::before), which innerText never shows (Ashby).
+  const pseudoStar = (lab, which) => /\*/.test(getComputedStyle(lab, which).content || "");
+  const labelRequired = (lab) => !!lab && (
+    /[*✱]\s*$/.test(lab.textContent || "") || /(^|[\s_-])required/i.test(lab.className || "") ||
+    pseudoStar(lab, "::after") || pseudoStar(lab, "::before"));
   const isRequired = (el, label) =>
     el.required || el.getAttribute("aria-required") === "true" ||
     /\*\s*$/.test((el.labels && el.labels[0] && el.labels[0].innerText) || "") ||
+    !!(el.labels && el.labels[0] && labelRequired(el.labels[0])) ||
     !!(el.closest("[class*='required' i]"));
 
   // Clear ids from any previous extract on this page: re-renders between steps
@@ -169,14 +177,29 @@
                   options: [], value: /^select one$/i.test(v) ? "" : v });
   });
 
-  // Ashby-style Yes/No button pairs
+  // Toggle-button groups (Ashby Yes/No and the like): 2+ sibling <button>s
+  // that carry aria-pressed / data-option, or a bare Yes + No pair. Button
+  // text is read with textContent: CSS text-transform makes innerText "YES".
+  const btnText = (b) => clean(b.textContent);
+  const pressed = (b) => b.getAttribute("aria-pressed") === "true" || b.getAttribute("aria-checked") === "true";
+  const boxes = new Set();
   document.querySelectorAll("button").forEach((b) => {
-    if (!visible(b) || clean(b.innerText) !== "Yes") return;
-    const parent = b.parentElement;
-    const btns = [...parent.querySelectorAll("button")].map((x) => clean(x.innerText));
-    if (btns.length !== 2 || !btns.includes("No")) return;
-    fields.push({ id: tag(parent), label: questionFor(parent, ["Yes", "No"]), kind: "yesno",
-                  options: ["Yes", "No"], required: true, value: "" });
+    const box = b.parentElement;
+    if (!box || boxes.has(box) || !visible(b)) return;
+    if (b.closest(CHROME)) return;
+    const btns = [...box.children].filter((x) => x.tagName === "BUTTON" && visible(x));
+    const opts = btns.map(btnText);
+    const toggles = btns.length >= 2 && btns.every((x) => x.hasAttribute("aria-pressed") || x.hasAttribute("data-option"));
+    const yesNo = btns.length === 2 && opts.map((o) => o.toLowerCase()).sort().join() === "no,yes";
+    if (!toggles && !yesNo) return;
+    boxes.add(box);
+    const field = box.closest("[data-field-path], fieldset, [class*='question' i], [class*='field-entry' i]");
+    const lab = field && field !== box
+      ? field.querySelector("label, legend, [class*='question-title' i], [class*='title' i]") : null;
+    const on = btns.find(pressed);
+    fields.push({ id: tag(box), label: lab && clean(lab.textContent) ? clean(lab.textContent) : questionFor(box, opts),
+                  kind: "yesno", options: opts, required: lab ? labelRequired(lab) : true,
+                  value: on ? btnText(on) : "" });
   });
 
   // Re-label option groups with their real question text.
@@ -187,6 +210,15 @@
     const legend = scope && scope.closest("fieldset") && scope.closest("fieldset").querySelector("legend");
     g.label = legend ? textOf(legend) : questionFor(scope, g.options) || g.label;
     g.required = g.required || /\*/.test((scope && scope.parentElement && scope.parentElement.innerText || "").split("\n")[0]);
+  }
+  // A question area (Ashby data-field-path, a fieldset, a Workday formField)
+  // whose first label is marked required makes its field required, whatever
+  // the control's own label says (radio options, linked comboboxes).
+  for (const f of fields) {
+    const el = document.querySelector(`[data-jr-id="${f.id}"]`);
+    const box = el && el.closest("[data-field-path], fieldset, [data-automation-id^='formField']");
+    const lab = box && box.querySelector("label, legend");
+    if (lab && labelRequired(lab)) f.required = true;
   }
   return fields;
 }

@@ -136,10 +136,31 @@ def failed_sign_in(monkeypatch):
     monkeypatch.setattr(workday, "_reset_password", must_not)
 
 
-def test_dry_run_never_creates_an_account(failed_sign_in, monkeypatch):
+def test_dry_run_with_no_known_account_never_signs_in(failed_sign_in, monkeypatch):
+    """No workday_accounts.json entry, no per-tenant password, no past emails:
+    a dry run stops before typing anything (a failed sign-in on the
+    employer's site counts against the email; repeats can lock it)."""
     monkeypatch.setattr(workday, "_had_account", lambda tenant: False)
-    why = workday.authenticate(FakePage(JOB), JOB, back_to_form=lambda: None, dry=True)
-    assert why.startswith("dry-run: would create a acme Workday account")
+
+    def no_sign_in(*a):
+        raise AssertionError("dry run tried to sign in to an account that may not exist")
+    monkeypatch.setattr(workday, "_sign_in", no_sign_in)
+    page = FakePage(JOB)
+    why = workday.authenticate(page, JOB, back_to_form=lambda: None, dry=True)
+    assert why == workday.DRY_NO_ACCOUNT == "dry-run: no account, would create"
+    assert page.fills == []
+
+
+@pytest.mark.parametrize("known", ["runner", "emails"])
+def test_dry_run_signs_in_to_a_known_account(failed_sign_in, monkeypatch, known):
+    calls = []
+    monkeypatch.setattr(workday, "_sign_in", lambda *a: calls.append(a) or True)
+    monkeypatch.setattr(workday, "_remember", lambda account: None)
+    monkeypatch.setattr(workday, "_had_account", lambda tenant: known == "emails")
+    if known == "runner":
+        monkeypatch.setattr(workday, "_accounts", lambda: {"acme.wd5.myworkdayjobs.com": {"created": "2026-11-01"}})
+    assert workday.authenticate(FakePage(JOB), JOB, back_to_form=lambda: None, dry=True) is None
+    assert len(calls) == 1
 
 
 def test_dry_run_never_resets_a_password(failed_sign_in, monkeypatch):

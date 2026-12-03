@@ -66,3 +66,32 @@ def test_capped_posting_end_to_end(three_years, monkeypatch, tmp_path):
 
 def test_exp_cap_exceeded_is_a_gating_flag():
     assert run.EXP_CAP_FLAG in auto_apply.GATING_FLAGS
+
+
+@pytest.mark.parametrize("need,skipped", [(2, False), (3, False), (4, True), (None, False)])
+def test_minimum_years_is_compared_in_code(three_years, need, skipped):
+    """'2–4 years with a Master's' -> 2, below the cap of 3: kept."""
+    e = dict(OK, min_experience_required_years=need, min_experience_quote="plus N years of experience", red_flags=[])
+    why = run.gate(e)
+    assert (why is not None) is skipped
+    if skipped:
+        assert why.startswith("requires 4+ years of experience (your cap is 3)")
+
+
+def test_senior_flag_is_about_level_only(three_years):
+    assert run.gate(dict(OK, exceeds_experience=True, red_flags=[])).startswith("senior-level role")
+
+
+def test_schema_and_prompt_ask_for_the_minimum():
+    assert {"min_experience_required_years", "min_experience_quote"} <= set(answerer.ELIGIBILITY_SCHEMA["required"])
+    assert "A range counts by its low end" in answerer.ELIGIBILITY_SYSTEM
+    assert "<candidate_degree>" in answerer.ELIGIBILITY_SYSTEM
+
+
+def test_screen_log_is_appended(tmp_path):
+    from job_scout.runner import discover
+    rows = [discover.screen_record({"company": "Globex", "title": "SWE", "url": "https://x"}, dict(OK), "why")]
+    discover.save_screened(rows, tmp_path / "s.jsonl")
+    import json
+    got = [json.loads(line) for line in (tmp_path / "s.jsonl").read_text().splitlines()]
+    assert got[0]["gate"] == "why" and got[0]["eligibility"]["fit_score"] == 70 and rows == []

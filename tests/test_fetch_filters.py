@@ -102,6 +102,13 @@ def test_tracker_age_limit(monkeypatch):
     assert F.DROPPED == [("too_old", "Acme")]
 
 
+def test_closed_tracker_rows_are_skipped(monkeypatch):
+    closed = "| **Globex** | Software Engineer, New Grad | Austin, TX | \U0001F512 | Nov 25 |"
+    page = VANSH_LEGEND + closed + "\n" + OK.format(d="") + "\n"
+    monkeypatch.setattr(F, "get", lambda url, timeout=20: page)
+    assert [j["company"] for j in F.fetch_tracker("https://example.com/o/r/README.md")] == ["Acme"]
+
+
 SIMPLIFY = f"""## Legend
 
 {US} Requires U.S. Citizenship
