@@ -8,9 +8,11 @@ runner never fills their forms; they are listed here, ranked, for you.
   data/off_site.md     the ranked list
 
 Ranking (no network): jobs screening ruled out go last; then sponsor tier
-(strong, some, not_found; h1b_declining counts one tier lower); then fit
-score (scored first, highest first); then newest posting. Postings older than
-MAX_POSTING_AGE_DAYS are left out of the list (kept in the store).
+(strong, some, not_found; h1b_declining counts one tier lower); then posted
+date, newest first (the page's own date once screening read it, else the
+tracker's); then fit score. Closed postings are dropped. Postings older than
+MAX_POSTING_AGE_DAYS are left out of the list (kept in the store), except on
+off_site_hosts hosts, which are kept whatever the tracker's date says.
 
 Fit scores: discover scores up to OFF_SITE_SCREEN_MAX per run, and only on
 hosts in search.json "off_site_hosts" (a host or its subdomains), read-only:
@@ -80,14 +82,29 @@ def max_age():
     return int(setting("MAX_POSTING_AGE_DAYS", "30"))
 
 
+def posted(entry):
+    """The page's own posted date when screening read one, else the tracker's."""
+    return entry.get("page_posted") or entry.get("posted") or ""
+
+
 def age_days(entry, today=None):
-    p = entry.get("posted") or ""
+    p = posted(entry)
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", p):
         return None
     return ((today or date.today()) - date.fromisoformat(p)).days
 
 
-def current(entry, today=None, limit=None):
+def closed(entry):
+    return (entry.get("gate") or "").startswith("posting closed")
+
+
+def current(entry, today=None, limit=None, hosts_=None):
+    """Listed: not closed, and either on an off_site_hosts host (kept whatever
+    the tracker's date says) or posted within MAX_POSTING_AGE_DAYS."""
+    if closed(entry):
+        return False
+    if allowed(entry.get("dest", ""), hosts_):
+        return True
     a = age_days(entry, today)
     return a is None or a <= (max_age() if limit is None else limit)
 
@@ -95,7 +112,7 @@ def current(entry, today=None, limit=None):
 def pending(store, n, hosts_=None, today=None):
     """Up to n unscored, current entries on allowed hosts, newest first."""
     rows = [e for e in store.values() if e.get("score") is None and not e.get("gate")
-            and current(e, today) and allowed(e.get("dest", ""), hosts_)]
+            and current(e, today, hosts_=hosts_) and allowed(e.get("dest", ""), hosts_)]
     rows.sort(key=lambda e: (age_days(e, today) is None, age_days(e, today) or 0))
     return rows[:n]
 
@@ -109,6 +126,8 @@ def record_screen(entry, e, why, today=None):
     entry.update(score=e.get("fit_score"), evidence=one_line(e.get("evidence")),
                  gate=one_line(why, 160) if why else "", red_flags=e.get("red_flags") or [],
                  screened=today or date.today().isoformat())
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", e.get("posted_date") or ""):
+        entry["page_posted"] = e["posted_date"]
 
 
 def record_error(entry, reason, today=None):
@@ -128,12 +147,14 @@ def _sponsor(entry, lookup, memo):
 
 
 def rank_key(entry, sp, today=None):
+    """Skipped at screening last; then sponsor tier (h1b_declining one lower);
+    then posted date (the page's own if read), newest first; then fit score."""
     tier = TIERS.index(sp["tier"]) if sp.get("tier") in TIERS else len(TIERS)
     if "h1b_declining" in (sp.get("flags") or []):
         tier += 1
     score = entry.get("score")
     a = age_days(entry, today)
-    return (bool(entry.get("gate")), tier, score is None, -(score or 0), a is None, a or 0)
+    return (bool(entry.get("gate")), tier, a is None, a or 0, score is None, -(score or 0))
 
 
 def _cell(s):
@@ -144,12 +165,15 @@ def render(store, lookup=None, today=None):
     memo = {}
     rows = [(e, _sponsor(e, lookup, memo)) for e in store.values() if current(e, today)]
     rows.sort(key=lambda r: rank_key(r[0], r[1], today))
-    old = sum(1 for e in store.values() if not current(e, today))
+    gone = sum(1 for e in store.values() if closed(e))
+    old = sum(1 for e in store.values() if not current(e, today)) - gone
     out = ["# Off-site jobs (apply by hand)", "",
            "Tracker links that end on a careers site the runner doesn't open (not a known ATS). Ranked: "
-           "sponsor tier (h1b_declining one lower), then fit score, then newest; jobs screening ruled out "
-           "come last. Scores only for hosts in search.json off_site_hosts (read-only).",
-           f"{len(rows)} listed" + (f"; {old} older than {max_age()} days not shown" if old else "") + ".", "",
+           "sponsor tier (h1b_declining one lower), then posted date (the page's own when read; "
+           "\"page\" marks it), then fit score; jobs screening ruled out come last. Scores only for "
+           "hosts in search.json off_site_hosts (read-only); those are listed whatever their age.",
+           f"{len(rows)} listed" + (f"; {old} older than {max_age()} days not shown" if old else "")
+           + (f"; {gone} closed" if gone else "") + ".", "",
            "| # | H1B | Score | Company | Title | Posted | Host | Notes | Link |",
            "|---:|---|---:|---|---|---|---|---|---|"]
     for i, (e, sp) in enumerate(rows, 1):
@@ -158,6 +182,6 @@ def render(store, lookup=None, today=None):
         url = (e.get("dest") or "").replace("|", "%7C").replace(")", "%29").replace(" ", "%20")
         out.append("| " + " | ".join([
             str(i), _cell(h1b), _cell("—" if e.get("score") is None else e["score"]), _cell(e.get("company")),
-            _cell(e.get("title")), _cell(e.get("posted") or "?"), _cell(e.get("host")), _cell(notes[:160]),
+            _cell(e.get("title")), _cell((posted(e) or "?") + (" (page)" if e.get("page_posted") else "")), _cell(e.get("host")), _cell(notes[:160]),
             f"[open]({url})" if url else ""]) + " |")
     return "\n".join(out) + "\n"

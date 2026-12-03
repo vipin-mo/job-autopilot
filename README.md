@@ -287,8 +287,10 @@ listed in `data/defense.md`.
 A short link that ends on a careers site that isn't a known ATS (a company
 site, iCIMS, Oracle, ...) is never opened for applying. Those jobs are ranked
 in `data/off_site.md` for you: sponsor tier (h1b_declining one step lower),
-then fit score, then newest; jobs screening ruled out come last, and
-postings older than `MAX_POSTING_AGE_DAYS` are left out. Up to
+then posted date (the page's own date once screening has read it), then fit
+score; jobs screening ruled out come last and closed postings drop out.
+Postings older than `MAX_POSTING_AGE_DAYS` are left out, except on your
+`off_site_hosts`, which stay listed whatever the tracker's date says. Up to
 `OFF_SITE_SCREEN_MAX` per run get a fit score, only on hosts you list in
 `search.json` `"off_site_hosts"` (e.g. a company's own careers domain):
 read-only, in a fresh browser, page text only, never a form.

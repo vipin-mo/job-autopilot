@@ -43,11 +43,12 @@ def test_pending_skips_scored_old_and_unlisted(monkeypatch):
     today = dt.date(2026, 12, 3)
     store = {"a": {"dest": "https://careers.globex.example/1", "posted": "2026-11-30"},
              "b": {"dest": "https://careers.globex.example/2", "posted": "2026-12-02"},
-             "c": {"dest": "https://careers.globex.example/3", "posted": "2026-10-01"},      # too old
+             "c": {"dest": "https://careers.globex.example/3", "posted": "2026-10-01"},      # old, but a listed host
              "d": {"dest": "https://careers.globex.example/4", "posted": "2026-12-01", "score": 50},
-             "e": {"dest": "https://jobs.initech.example/5", "posted": "2026-12-02"}}         # host not listed
+             "e": {"dest": "https://jobs.initech.example/5", "posted": "2026-12-02"},         # host not listed
+             "f": {"dest": "https://careers.globex.example/6", "posted": "2026-12-02", "gate": "posting closed"}}
     got = off_site.pending(store, 10, ["globex.example"], today)
-    assert [e["dest"][-1] for e in got] == ["2", "1"]
+    assert [e["dest"][-1] for e in got] == ["2", "1", "3"]
     assert len(off_site.pending(store, 1, ["globex.example"], today)) == 1
 
 
@@ -76,3 +77,26 @@ def test_record_screen():
     e = {}
     off_site.record_screen(e, {"fit_score": 61, "evidence": "a\nb", "red_flags": ["skills_gap"]}, None, "2026-12-03")
     assert e == {"score": 61, "evidence": "a b", "gate": "", "red_flags": ["skills_gap"], "screened": "2026-12-03"}
+
+
+def test_page_date_closed_and_listed_hosts(monkeypatch):
+    import datetime as dt
+    today = dt.date(2026, 12, 3)
+    monkeypatch.setattr(off_site, "hosts", lambda: ["globex.example"])
+    e = {"company": "Globex", "title": "t", "posted": "2026-10-01", "dest": "https://careers.globex.example/1"}
+    assert off_site.current(e, today)                         # tracker date too old: kept (listed host)
+    off_site.record_screen(e, {"fit_score": 55, "evidence": "", "posted_date": "2026-11-28"}, None, "2026-12-03")
+    assert off_site.posted(e) == "2026-11-28" and off_site.age_days(e, today) == 5
+    other = {"company": "Initech", "title": "t", "posted": "2026-10-01", "dest": "https://jobs.initech.example/2"}
+    assert not off_site.current(other, today)                 # not listed: the age limit applies
+    gone = {"company": "Globex", "title": "t", "posted": "2026-12-01", "dest": "https://careers.globex.example/3"}
+    off_site.record_screen(gone, {"fit_score": 0, "evidence": "", "posted_date": ""}, "posting closed")
+    assert not off_site.current(gone, today) and "page_posted" not in gone
+    md = off_site.render({"1": e, "2": other, "3": gone}, lambda c: {"tier": "strong", "flags": []}, today)
+    assert "2026-11-28 (page)" in md and "1 listed; 1 older than 30 days not shown; 1 closed" in md
+
+
+def test_screening_reads_the_page_date():
+    from job_scout.runner import answerer
+    assert "posted_date" in answerer.ELIGIBILITY_SCHEMA["required"]
+    assert "count back from <today>" in answerer.ELIGIBILITY_SYSTEM
