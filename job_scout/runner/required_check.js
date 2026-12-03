@@ -17,11 +17,41 @@
     "select, textarea, [role=combobox], [role=radiogroup], button[aria-pressed], button[aria-haspopup='listbox']";
   const HONEYPOT = /beecatcher|honeypot|^hp_|website_url_confirm/i;
 
+  // the label's own first line ("Current location ✱", not the dropdown text inside it)
+  const firstLine = (el) => clean(((el.innerText || el.textContent || "").split("\n").find((l) => clean(l)) || ""));
+  const STAR = /[*✱]\s*$/;
+  const strip = (t) => clean(t).replace(/\s*[*✱]\s*$/, "");
   const marked = (lab) => {
-    const t = clean(lab.textContent);
-    if (!t || /indicates (a )?required|required fields? (are )?marked|^\*$/i.test(t)) return false;
-    return /\*\s*$/.test(t) || /(^|[\s_-])required\b/i.test(lab.className || "") ||
+    const t = firstLine(lab);
+    if (!t || /indicates (a )?required|required fields? (are )?marked|^[*✱]$/i.test(t)) return false;
+    return STAR.test(t) || /(^|[\s_-])required\b/i.test(lab.className || "") ||
       star(lab, "::after") || star(lab, "::before");
+  };
+  // radios / checkboxes sharing a name are ONE question: the area holding all
+  // of them plus the question text (a line that isn't an option label)
+  const groupArea = (el) => {
+    const t = (el.type || "").toLowerCase();
+    if (!["radio", "checkbox"].includes(t) || !el.name) return null;
+    const all = [...document.querySelectorAll(`input[name="${CSS.escape(el.name)}"]`)];
+    if (all.length < 2) return null;
+    let a = all[0].parentElement;
+    while (a && !all.every((x) => a.contains(x))) a = a.parentElement;
+    const opts = new Set(all.map((x) => clean((x.labels && x.labels[0] && x.labels[0].textContent) || x.value).toLowerCase()));
+    for (let i = 0; a && a !== document.body && i < 4; i++, a = a.parentElement) {
+      const q = (a.innerText || "").split("\n").map(clean)
+        .filter((l) => l && !opts.has(l.toLowerCase()) && !/^[*✱]$/.test(l));
+      if (q.length) return { box: a, label: strip(q[0]) };
+    }
+    return null;
+  };
+  // the question text above a control that has no <label> (Lever custom questions)
+  const textArea = (el) => {
+    for (let n = el.parentElement, i = 0; n && n !== document.body && i < 4; n = n.parentElement, i++) {
+      const own = clean(el.value || "");
+      const lines = (n.innerText || "").split("\n").map(clean).filter((l) => l && l !== own && !/^[*✱]$/.test(l));
+      if (lines.length) return { box: n, label: strip(lines[0]) };
+    }
+    return null;
   };
   // the smallest ancestor that holds at least one control (the question's area)
   const areaOf = (start) => {
@@ -88,16 +118,23 @@
     // an option's own label ("Yes*" inside a radio) is not the question
     const own = lab.htmlFor && document.getElementById(lab.htmlFor);
     if (own && ["radio", "checkbox"].includes((own.type || "").toLowerCase()) && own.closest("fieldset, [role=radiogroup]")) return;
-    add(areaOf(lab), clean(lab.textContent).replace(/\s*\*\s*$/, ""));
+    add(areaOf(lab), strip(firstLine(lab)));
   });
   document.querySelectorAll("[required], [aria-required='true']").forEach((el) => {
     if (HONEYPOT.test(el.name || "") || HONEYPOT.test(el.getAttribute("data-automation-id") || "")) return;
     if ((el.type || "").toLowerCase() === "hidden") return;
-    const box = fieldBox(el);
-    if (!box) return;
-    const lab = (el.labels && el.labels[0]) || box.querySelector("label, legend");
-    const label = clean((lab && lab.textContent) || el.getAttribute("aria-label") || el.name || el.id).replace(/\s*\*\s*$/, "");
-    add(box, label);
+    const g = groupArea(el);
+    if (g) return add(g.box, g.label);
+    const own = el.labels && el.labels[0];
+    const fixed = el.closest("[data-field-path], fieldset, [data-automation-id^='formField']");
+    if (fixed || own) {
+      const lab = own || fixed.querySelector("label, legend");
+      const ta = lab ? null : textArea(el);
+      return add(fixed || fieldBox(el), lab ? strip(firstLine(lab)) : ta ? ta.label : strip(el.name || el.id));
+    }
+    // no label of its own: the question text just above it (not some other field's label)
+    const ta = textArea(el);
+    add(ta ? ta.box : el.parentElement, ta ? ta.label : strip(el.getAttribute("aria-label") || el.name || el.id));
   });
   const out = [];
   const inOrder = [...areas.keys()].sort((a, b) =>

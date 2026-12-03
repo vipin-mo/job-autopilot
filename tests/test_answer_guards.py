@@ -13,6 +13,7 @@ SEL = {"id": "f1", "kind": "select", "required": True, "label": "Year of High Sc
     (dict(SEL, required=False), "Other", False),
     (dict(SEL, label="How did you hear about this opportunity?"), "Other", False),
     (dict(SEL, label="Lead source"), "Other", False),
+    (dict(SEL, label="Please tell us how you heard about this opportunity."), "Other", False),
     (SEL, "2013", False),
     (dict(SEL, kind="combobox"), "Select one", True),
     (dict(SEL, kind="radio"), "Other (please specify)", True),

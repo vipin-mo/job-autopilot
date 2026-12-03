@@ -121,3 +121,48 @@ def test_resume_text_from_a_matching_docx(tmp_path):
     (base.with_suffix(".txt")).write_text("sidecar wins")
     assert resume_file.text(base, src) == "sidecar wins"
     assert resume_file.text(tmp_path / "none.pdf", src) is None
+
+
+LEVER_LIKE = """<form><ul>
+<li class="application-question"><div class="application-label"><div class="text">Are you legally authorized to work here?<span class="required">✱</span></div></div>
+  <div class="application-field"><ul>
+    <li><label><input type="radio" name="cards[abc][field0]" value="Yes" required>Yes</label></li>
+    <li><label><input type="radio" name="cards[abc][field0]" value="No" required>No</label></li></ul></div></li>
+<li class="application-question"><div class="application-label"><div class="text">Describe a project<span class="required">✱</span></div></div>
+  <div class="application-field"><textarea name="cards[abc][field1]" required></textarea></div></li>
+<li><label for="loc">Current location <span class="required">✱</span>
+  <div class="dropdown-results">No location found. Try entering a different location</div></label>
+  <input id="loc" name="location" required></li>
+</ul></form>"""
+
+
+def test_required_check_reads_groups_and_question_text(chromium_page):
+    page = chromium_page
+    page.set_content(LEVER_LIKE)
+    assert form.unanswered_required(page) == [
+        "Are you legally authorized to work here?", "Describe a project", "Current location"]
+    page.check("input[value=No]")
+    page.fill("textarea", "A key-value store.")
+    page.fill("#loc", "Springfield, IL, USA")
+    assert form.unanswered_required(page) == []    # the unpicked "Yes" is not a question of its own
+
+
+TYPEAHEAD = """<label for="city">Current location</label><input id="city">
+<div id="dd"></div>
+<script>
+  // suggestions only on real key presses, like Lever's location search
+  document.getElementById('city').addEventListener('keyup', (e) => {
+    const v = e.target.value;
+    document.getElementById('dd').innerHTML = v.length > 3
+      ? '<div class="dropdown-location" onclick="document.getElementById(\\'city\\').value=this.textContent">'
+        + v + ', IL, USA</div>' : '';
+  });
+</script>"""
+
+
+def test_typeahead_that_needs_keystrokes(chromium_page):
+    page = chromium_page
+    page.set_content(TYPEAHEAD)
+    f = form.read_fields(page)[0]
+    form.fill(page, f, "Springfield")
+    assert page.locator("#city").input_value() == "Springfield, IL, USA"

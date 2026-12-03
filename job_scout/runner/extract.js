@@ -53,7 +53,7 @@
   // class, or a "*" drawn by CSS (::after / ::before), which innerText never shows (Ashby).
   const pseudoStar = (lab, which) => /\*/.test(getComputedStyle(lab, which).content || "");
   const labelRequired = (lab) => !!lab && (
-    /\*\s*$/.test(lab.textContent || "") || /(^|[\s_-])required/i.test(lab.className || "") ||
+    /[*✱]\s*$/.test(lab.textContent || "") || /(^|[\s_-])required/i.test(lab.className || "") ||
     pseudoStar(lab, "::after") || pseudoStar(lab, "::before"));
   const isRequired = (el, label) =>
     el.required || el.getAttribute("aria-required") === "true" ||

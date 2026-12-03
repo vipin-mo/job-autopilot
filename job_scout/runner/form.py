@@ -205,6 +205,15 @@ def as_bool(value):
     return str(value).strip().lower() in ("true", "yes", "y", "1", "on", "checked")
 
 
+SUGGEST_SEL = ("[role=option]:visible, .pac-item:visible, [class*='dropdown-location']:visible, "
+               "[class*='dropdown-location'] li:visible, [class*='suggestion']:visible")
+TYPEAHEAD_RX = re.compile(r"location|city|town|school|university|college|employer|company", re.I)
+
+
+def _suggestions(page, value):
+    return page.locator(SUGGEST_SEL).filter(has_text=re.compile(re.escape(str(value).split(",")[0]), re.I))
+
+
 def fill(page, f, value):
     el = loc(page, f["id"])
     k = f["kind"]
@@ -230,9 +239,16 @@ def fill(page, f, value):
             el.fill(str(value))
             page.wait_for_timeout(900)
             # typeahead text inputs (e.g. Lever "Current location") need a suggestion picked
-            sugg = page.locator("[role=option]:visible, .pac-item:visible, "
-                                "[class*='dropdown-location'] li:visible, [class*='suggestion']:visible")
-            hit = sugg.filter(has_text=re.compile(re.escape(str(value).split(",")[0]), re.I))
+            hit = _suggestions(page, value)
+            if not hit.count() and TYPEAHEAD_RX.search(f.get("label") or ""):
+                # some typeaheads search only on real keystrokes, not on fill()
+                el.fill("")
+                el.type(str(value), delay=60)
+                for _ in range(6):
+                    page.wait_for_timeout(600)
+                    hit = _suggestions(page, value)
+                    if hit.count():
+                        break
             if hit.count():
                 hit.first.click()
             else:
