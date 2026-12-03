@@ -13,6 +13,7 @@ from job_scout.runner import config, run
     ("Data Engineer (W2)", False), ("ML Engineer 1099", False), ("Hourly Software Developer", False),
     ("Software Engineer L5", False), ("ML Engineer, L6", False),
     ("Software Engineer L4", True), ("Software Engineer II", True), ("Software Engineer, New Grad", True),
+    ("Smart Contract Software Engineer", True), ("Software Engineer, Smart-Contract Security", True),   # not contract jobs
 ])
 def test_contract_hourly_and_level_titles(title, keep):
     assert fetch_jobs.keep(title, "Austin, TX") is keep
@@ -50,4 +51,14 @@ def test_rubric_carries_the_new_scoring():
     rubric = (config.paths.PROFILE_DIR / "rubric.md").read_text()
     assert "research roles that need a PhD or publications (also flag requires_phd)" in rubric
     assert "framework not in your CV" in rubric
-    assert "## Boosts" in rubric and "cap-exempt" in rubric and "new grad, early career, or 0-3 years" in rubric
+    assert "## Boosts" in rubric and "new grad, early career, or 0-3 years" in rubric
+    assert "gets +5 in code after screening; don't add it here" in rubric       # no double count
+
+
+def test_cap_exempt_boost_is_added_in_code():
+    from job_scout.runner import discover
+    e = discover.boost({"cap_exempt_maybe": True}, {"fit_score": 62})
+    assert e["fit_score"] == 67 and e["boosts"] == ["cap_exempt_maybe +5"]
+    assert discover.boost({"cap_exempt_maybe": True}, {"fit_score": 98})["fit_score"] == 100
+    assert discover.boost({}, {"fit_score": 62})["fit_score"] == 62
+    assert discover.boost({"cap_exempt_maybe": False}, {"fit_score": 39})["fit_score"] == 39

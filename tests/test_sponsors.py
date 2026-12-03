@@ -939,3 +939,23 @@ def test_review_line_shows_match_and_tier_separately(cert_db, monkeypatch):
     assert "match:exact_common 0.90 | H1B:strong (" in line and "⚠ match unconfirmed (Kite LLC)" in line
     assert "⚠ FEIN names differ" in _line("Globex")
     assert "cap_exempt_maybe: ask the employer" in _line("Springfield University")
+
+
+@pytest.mark.parametrize("naics,counts,want", [
+    (["54", "61"], {"54": 40, "61": 2}, False),     # a stray 61 in a big company's filings
+    (["54", "61"], {"54": 3, "61": 9}, True),       # education is the main sector
+    (["54", "61"], {"54": 5, "61": 5}, False),      # a tie is not "most"
+    (["21", "31", "61"], None, False),              # an old build without counts: 61 must be the only sector
+    (["61"], None, True),
+])
+def test_education_counts_only_as_the_main_sector(naics, counts, want):
+    assert L.main_sector_is_education(naics, counts) is want
+
+
+@pytest.mark.parametrize("name,want", [
+    ("Springfield State University", True), ("Shelbyville Community College", True),
+    ("Springfield General Hospital", True), ("Springfield National Laboratory", True),
+    ("Globex Laboratories, Inc.", False), ("Initech Research Foundation", False), ("Globex Inc", False),
+])
+def test_cap_exempt_names(name, want):
+    assert L.cap_exempt_maybe(name, [], ["54"], NO_OV, {"54": 10}) is want

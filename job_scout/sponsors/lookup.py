@@ -272,6 +272,8 @@ def _sum(db, keys):
             tot["tech_titles"][lv] = tot["tech_titles"].get(lv, 0) + n
         tot["mixed_names"] += [m for m in r.get("mixed_names", []) if m not in tot["mixed_names"]]
         tot["naics"] = sorted(set(tot["naics"]) | set(r.get("naics", [])))
+        for code, n in (r.get("naics_counts") or {}).items():
+            tot.setdefault("naics_counts", {})[code] = tot.get("naics_counts", {}).get(code, 0) + n
         tot["fein_count"] += r.get("fein_count", len(r.get("fein") or []))
         for fy, n in r.get("lca_tech_by_fy", {}).items():
             tot["lca_tech_by_fy"][fy] = tot["lca_tech_by_fy"].get(fy, 0) + n
@@ -362,16 +364,30 @@ def _empty(tot):
 # affiliates, nonprofit research organizations, government research labs.
 # A guess from the name or USCIS industry sector 61 (educational services);
 # only the employer can confirm. Add others in sponsor_overrides.json "cap_exempt_maybe".
+# a name that looks like a university / college, a hospital, or a national lab
 _CAP_EXEMPT = re.compile(r"(?i)\b(universit(y|ies)|college|polytechnic|institute of technology|school of medicine|"
-                         r"laborator(y|ies)|national lab|research (institute|center|foundation)|foundation|"
-                         r"hospital|medical center|health system|academy of sciences)\b")
+                         r"hospitals?|medical center|health system|national lab(oratory|oratories|s)?)\b")
+EDU_SECTOR = "61"   # USCIS industry sector: educational services
 
 
-def cap_exempt_maybe(company, names, naics, overrides):
+def main_sector_is_education(naics, naics_counts=None):
+    """Sector 61 is the employer's MAIN sector: most of its USCIS rows (a
+    build without counts: 61 is its only sector). One stray 61 among a big
+    company's filings doesn't count."""
+    if naics_counts:
+        total = sum(naics_counts.values())
+        return bool(total) and naics_counts.get(EDU_SECTOR, 0) * 2 > total
+    return list(naics or []) == [EDU_SECTOR]
+
+
+def cap_exempt_maybe(company, names, naics, overrides, naics_counts=None):
+    """Maybe H-1B cap-exempt: in your overrides list (sponsor_overrides.json
+    "cap_exempt_maybe"), or education is the main USCIS sector, or the name
+    looks like a university, college, hospital or national lab."""
     k = normalize(split_dba(company or "")[0])
     if k and k in {normalize(n) for n in overrides.get("cap_exempt_maybe", [])}:
         return True
-    return "61" in (naics or []) or any(_CAP_EXEMPT.search(n or "") for n in [company, *names])
+    return main_sector_is_education(naics, naics_counts) or any(_CAP_EXEMPT.search(n or "") for n in [company, *names])
 
 
 @functools.lru_cache(maxsize=1)
@@ -454,7 +470,7 @@ def lookup(company, db=None, overrides=None):
                        decline=decline_signals(db, tot),
                        merged=[] if q0 in aliases else merged_employers(db, keys),
                        mixed_names=[] if q0 in aliases else tot["mixed_names"],
-                       cap_exempt_maybe=cap_exempt_maybe(company, names, tot["naics"], ov),
+                       cap_exempt_maybe=cap_exempt_maybe(company, names, tot["naics"], ov, tot.get("naics_counts")),
                        pin=db._canon(normalize(main)))
         else:
             res["evidence"] = "no H-1B record matched"
@@ -615,7 +631,7 @@ def export_rows(db=None, overrides=None):
         main = max(keys, key=lambda k: db.records[k].get("lca_total", 0))
         names = [n for k in keys for n in db.records[k].get("names", [])]
         legal = (db.records[main].get("names") or [main])[0]
-        exempt = cap_exempt_maybe(legal, names, tot["naics"], ov)
+        exempt = cap_exempt_maybe(legal, names, tot["naics"], ov, tot.get("naics_counts"))
         if tier == "not_found" and not exempt:
             continue
         out.append({"company_key": c, "legal_name": legal,

@@ -200,6 +200,18 @@ def save_screened(rows=None, path=None):
         rows.clear()
 
 
+CAP_EXEMPT_BOOST = 5   # fit-score points for a maybe cap-exempt employer (sponsor data), added after screening
+
+
+def boost(j, e):
+    """+CAP_EXEMPT_BOOST to the fit score (max 100) when the sponsor data
+    labels the employer cap_exempt_maybe. Done here, not by the model."""
+    if j.get("cap_exempt_maybe") and isinstance(e.get("fit_score"), (int, float)):
+        e["fit_score"] = min(100, e["fit_score"] + CAP_EXEMPT_BOOST)
+        e["boosts"] = e.get("boosts", []) + [f"cap_exempt_maybe +{CAP_EXEMPT_BOOST}"]
+    return e
+
+
 def screen(page, j, failures):
     """Open the live posting and screen it. Returns (eligibility, gate reason);
     "GAVE_UP" when its page has now failed to load MAX_LOAD_FAILS times; or
@@ -218,6 +230,7 @@ def screen(page, j, failures):
         return None
     if e.get("page_error") and not form.looks_like_outage(txt):
         e["page_error"] = False
+    boost(j, e)
     why = gate(e, cap_exempt=j.get("cap_exempt_maybe", False))
     if why == "PAGE_ERROR":  # outage page
         return _load_failed(j, failures, "page error / outage")
@@ -337,7 +350,12 @@ def screen_off_site(pw, store, n):
                 continue
             if el.get("page_error") and not form.looks_like_outage(txt):
                 el["page_error"] = False
-            why = gate(el)
+            try:
+                exempt = bool(sponsors.lookup(e["company"]).get("cap_exempt_maybe"))
+            except Exception:  # noqa: BLE001
+                exempt = False
+            boost({"cap_exempt_maybe": exempt}, el)
+            why = gate(el, cap_exempt=exempt)
             if why == "PAGE_ERROR":
                 off_site.record_error(e, "page error / outage")
                 continue
@@ -432,6 +450,7 @@ def url_verdict(j, txt, eligibility=None, lookup=None, policy=None):
     e = eligibility(txt, j["company"], j["title"])
     if e.get("page_error") and not form.looks_like_outage(txt):
         e["page_error"] = False
+    boost(j, e)
     why = gate(e, cap_exempt=j.get("cap_exempt_maybe", False))
     if why is None and e["fit_score"] < MIN_SCORE:
         why = f"fit score {e['fit_score']} < {MIN_SCORE}"
