@@ -248,3 +248,25 @@ def test_an_edited_copy_is_a_conflict_not_a_stop(folder, master, capsys):
 def test_dry_runs_only_warn(folder, master):
     assert sync(folder, master, dry=True) == "copied"
     assert not (folder.root / "master-career-bank.md").exists() and not picks.SYNC_STATE.exists()
+
+
+def test_no_personal_path_in_tracked_files():
+    """JOBSEARCH_DIR and the résumé folder live in .env / profile/ only:
+    no tracked file may name a home directory."""
+    import re
+    import subprocess
+    from job_scout.runner import config
+    files = subprocess.run(["git", "ls-files"], capture_output=True, text=True, cwd=config.ROOT,
+                           env=config.child_env()).stdout.split()
+    if not files:
+        pytest.skip("not a git checkout")
+    home = re.compile(r"/(Users|home)/[A-Za-z0-9._-]+/")
+    hits = []
+    for f in files:
+        p = config.ROOT / f
+        if p.is_file() and p.suffix not in (".png", ".pdf", ".xlsx", ".docx"):
+            try:
+                hits += [f"{f}: {m.group(0)}" for m in home.finditer(p.read_text(errors="ignore"))]
+            except OSError:
+                continue
+    assert hits == []
