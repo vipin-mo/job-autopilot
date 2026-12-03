@@ -489,6 +489,8 @@ def answer(fields, posting_text, company, title, resume_text=None, job=None):
                 kind, v = hit
                 if kind == "answer":
                     answers[f["id"]] = {"value": v, "basis": "your override (auto_apply.py answer)"}
+                    if is_essay(f, v) and job is not None:   # later essays must see it (story rule)
+                        log_pinned_essay(f, v, job)
                 elif kind == "needs" and f.get("required"):
                     needs.append({"id": f["id"], "question": f["label"], "why": v})
                 continue
@@ -546,6 +548,19 @@ def _checked(f, val, company, title, resume_text, not_on_resume):
         if dup:
             return f"answer names {', '.join(dup)}, already on the uploaded résumé"
     return None
+
+
+def log_pinned_essay(f, text, job):
+    """Add a pinned essay to this application's essay log. A dry run asks the
+    checker for its story names; a live run (no model calls) logs the text only."""
+    main, mentions = "", []
+    if not job.get("live"):
+        try:
+            v = fact_check(text, job.get("essay_log", []))
+            main, mentions = v["main_story"], v["mentions"]
+        except Exception:  # noqa: BLE001 — the story names are a help, not a gate here
+            pass
+    job.setdefault("essay_log", []).append({"label": f["label"], "text": text, "main": main, "mentions": mentions})
 
 
 def is_essay(f, val):

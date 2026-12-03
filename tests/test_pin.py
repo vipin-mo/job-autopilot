@@ -8,7 +8,8 @@ import job_choices
 from job_scout.runner import answerer, run
 
 JOB = {"company": "Globex", "title": "SWE, New Grad", "url": "https://jobs.lever.co/globex/abc"}
-ESSAY = "I built a key-value store and measured it against a baseline, which taught me to report honestly."
+ESSAY = ("I built a key-value store and measured it against a simple baseline on the same machine, which "
+         "taught me to report both numbers honestly.")
 F_ESSAY = {"id": "f1", "label": "Hardest technical challenge?", "kind": "textarea", "options": [], "required": True}
 F_SEL = {"id": "f2", "label": "Preferred team", "kind": "select", "options": ["Infra", "Apps"], "required": True}
 F_OPT = {"id": "f3", "label": "Name pronunciation", "kind": "text", "options": [], "required": False}
@@ -83,3 +84,15 @@ def test_dry_run_uses_pins_and_asks_the_model_for_the_rest(pinned, monkeypatch):
     other = {"id": "f8", "label": "Second team choice", "kind": "select", "options": ["Infra", "Apps"], "required": True}
     answers, needs = answerer.answer([F_ESSAY, other], "p", "Globex", "SWE", job={"url": JOB["url"]})
     assert answers["f1"]["value"] == ESSAY and asked == ["Second team choice"]
+
+
+def test_a_pinned_essay_joins_the_story_log(pinned, monkeypatch):
+    monkeypatch.setattr(answerer.banned_claims, "check", lambda *a, **k: False)
+    monkeypatch.setattr(answerer, "fact_check", lambda text, log=(): {"untraced": [], "main_story": "KV store", "mentions": []})
+    job = {"url": JOB["url"]}
+    answerer.answer([F_ESSAY], "p", "Globex", "SWE", job=job)
+    assert job["essay_log"][0]["main"] == "KV store" and job["essay_log"][0]["text"] == ESSAY
+    live = {"url": JOB["url"], "live": True}
+    monkeypatch.setattr(answerer, "fact_check", lambda *a: pytest.fail("no model calls in a live run"))
+    answerer.answer([F_ESSAY], "p", "Globex", "SWE", job=live)
+    assert live["essay_log"][0]["main"] == ""
