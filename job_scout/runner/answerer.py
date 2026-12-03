@@ -371,24 +371,44 @@ def is_guess(f, val):
                 and any(isinstance(v, str) and GUESS_RX.match(v) for v in vals))
 
 
+def _name_variants(name, tail=False):
+    """A project name and the shorter ways an answer may refer to it:
+    "Ray tracer on the GPU" -> + "Ray tracer", "Lock-free job queue (Rust)"
+    -> + "job queue"."""
+    # a heading's "(DAM)" is another name; a table row's "(Go)" is just the language
+    alts = [] if tail else [a for a in re.findall(r"\(([^)]+)\)", name) if len(a) <= 40]
+    base = re.sub(r"\s*\([^)]*\)", "", name).strip()
+    short = re.sub(r"\s+(on|for|in|with)\s+.*$", "", base, flags=re.I).strip()
+    words = short.split()
+    last2 = " ".join(words[-2:]) if tail and len(words) >= 3 else ""
+    return [n for n in dict.fromkeys([base, short, last2, *alts]) if len(n) >= 3]
+
+
 def cv_items():
-    """Project / coursework names in cv.md (sections 5 and 6: "### 5.4 Name
-    (ALIAS) — ..."), each with its alternative names."""
+    """Project and coursework names in cv.md, each with its other names:
+    "### 5.4 Name (ALIAS) — ..." headings in sections 5 and 6, and the first
+    column of section 6's coursework table ("| Project | Course, term | ...")."""
     path = paths.PROFILE_DIR / "cv.md"
     if not path.exists():
         return []
-    items, on = [], False
+    items, section = [], None
     for line in path.read_text().splitlines():
         m = re.match(r"##\s+(\d+)\.", line)
         if m:
-            on = m.group(1) in ("5", "6")
+            section = m.group(1)
+            continue
+        if section not in ("5", "6"):
             continue
         h = re.match(r"###\s+(?:[\d.]+[a-z]?\.?\s+)?(.+?)(?:\s+[—–-]\s+|\s*✅|$)", line)
-        if on and h:
-            name = h.group(1).strip()
-            alts = [a for a in re.findall(r"\(([^)]+)\)", name) if len(a) <= 40]  # "(DAM)", not notes
-            base = re.sub(r"\s*\([^)]*\)", "", name).strip()
-            items.append([n for n in [base, *alts] if len(n) >= 3])
+        if h:
+            if not re.search(r"bullet bank", h.group(1), re.I):
+                items.append(_name_variants(h.group(1).strip()))
+            continue
+        row = re.match(r"\|\s*([^|]+?)\s*\|", line)
+        if section == "6" and row and not re.fullmatch(r"[-: ]+|project", row.group(1).strip(), re.I):
+            name = re.split(r"\s*✅", row.group(1))[0].strip()
+            if name:
+                items.append(_name_variants(name, tail=True))
     return items
 
 

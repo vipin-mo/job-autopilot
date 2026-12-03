@@ -37,6 +37,11 @@ CV = """# CV
 ### 5.2 Orbit Planner (OPL) — trip planner ✅
 ## 6. Coursework
 ### 6a. Compilers — a toy compiler
+| Project | Course, term | Verified facts |
+|---|---|---|
+| Ray tracer on the GPU ✅ (verified Nov 1) | Graphics, Fall 2025 | renders a scene |
+| Lock-free job queue (Rust) ✅ | Systems, Spring 2026 | MPMC queue |
+### 6b. Coursework bullet banks (final)
 ## 7. Skills
 ### Python
 """
@@ -52,7 +57,16 @@ def cv(tmp_path, monkeypatch):
 
 
 def test_cv_items(cv):
-    assert answerer.cv_items() == [["lantern-db"], ["Orbit Planner", "OPL"], ["Compilers"]]
+    assert answerer.cv_items() == [["lantern-db"], ["Orbit Planner", "OPL"], ["Compilers"],
+                                   ["Ray tracer on the GPU", "Ray tracer"], ["Lock-free job queue", "job queue"]]
+
+
+def test_coursework_projects_count_as_on_the_resume(cv):
+    essay = "I'm proud of the ray tracer I wrote for my graphics course, which renders a scene on the GPU."
+    assert answerer.on_resume_items(essay, "PROJECTS\nRay tracer on the GPU (Graphics course)") == ["Ray tracer on the GPU"]
+    assert answerer.on_resume_items(essay, "PROJECTS\nlantern-db") == []                 # not on this résumé
+    assert answerer.on_resume_items("My job queue handles many producers.", "Lock-free job queue (Rust)") == \
+        ["Lock-free job queue"]
 
 
 def test_not_on_resume_answer_must_avoid_resume_items(cv, monkeypatch):
