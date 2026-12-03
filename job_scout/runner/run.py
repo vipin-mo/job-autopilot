@@ -154,6 +154,24 @@ def experience_cap(e, years=None):
             + (f': "{quote[:150]}"' if quote else ""))
 
 
+def max_years():
+    """search.json max_years_experience: the most experience a posting may ask for."""
+    return config.paths.search_config().get("max_years_experience", 3)
+
+
+def experience_minimum(e, cap=None):
+    """The skip reason if the posting's minimum required experience (as a
+    number, compared here, not by the model) is above max_years_experience."""
+    need = e.get("min_experience_required_years")
+    cap = max_years() if cap is None else cap
+    if not isinstance(need, (int, float)) or isinstance(need, bool) or need <= cap:
+        return None
+    quote = (e.get("min_experience_quote") or "").strip()
+    if quote and _quoted_in(quote, e.get("evidence")):
+        quote = ""
+    return f"requires {need:g}+ years of experience (your cap is {cap:g})" + (f': "{quote[:150]}"' if quote else "")
+
+
 def gate(e):
     """Your rules over an eligibility() result: None = apply,
     "CLOSED" = posting gone, else the human-readable reason to skip."""
@@ -163,10 +181,12 @@ def gate(e):
         return "CLOSED"
     pay = e["pay_max_annual_usd"]
     cap_why = experience_cap(e)
+    min_why = experience_minimum(e)
     why = [r for ok, r in (
         (e["role_match"], "not a target role"),
         (e["location_ok"], "location outside your country"),
-        (not e.get("exceeds_experience"), "requires more experience than your cap"),
+        (not e.get("exceeds_experience"), "senior-level role"),
+        (min_why is None, min_why),
         (cap_why is None, cap_why),
         (not (NOT_US_PERSON and e.get("requires_us_person")),
          "posting requires a U.S. person (citizen / green card / ITAR-EAR export control)"),

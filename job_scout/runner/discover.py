@@ -177,6 +177,24 @@ def sponsor_report(jobs, results, dry_run, n=15):
             print(f"{sponsors.DECLINE_FLAG}: " + "; ".join(f"{r['company']} ({r['evidence']})" for r in down))
 
 
+SCREEN_LOG = config.paths.DATA_DIR / "screened.jsonl"
+SCREENED = []   # this run's screening results; appended to SCREEN_LOG unless --dry-run
+
+
+def screen_record(j, e, why):
+    return {"date": dt.date.today().isoformat(), "company": j.get("company"), "title": j.get("title"),
+            "url": j.get("url"), "gate": why, "eligibility": e}
+
+
+def save_screened(rows=None, path=None):
+    """Append screening results (eligibility fields + gate reason) to data/screened.jsonl."""
+    rows = SCREENED if rows is None else rows
+    if rows:
+        with open(path or SCREEN_LOG, "a") as fh:
+            fh.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
+        rows.clear()
+
+
 def screen(page, j, failures):
     """Open the live posting and screen it. Returns (eligibility, gate reason);
     "GAVE_UP" when its page has now failed to load MAX_LOAD_FAILS times; or
@@ -199,6 +217,7 @@ def screen(page, j, failures):
     if why == "PAGE_ERROR":  # outage page
         return _load_failed(j, failures, "page error / outage")
     failures.loaded(j)
+    SCREENED.append(screen_record(j, e, why))
     return e, why
 
 
@@ -404,6 +423,7 @@ def screen_url(url, dry_run):
     if dry_run:
         print("[dry-run] nothing saved")
         return rep
+    save_screened([screen_record(j, e, rep["gate"])])
     if rep["queue"]:
         queue = auto_apply.load(auto_apply.TO_APPLY, [])
         if norm_url(url) not in {norm_url(q["url"]) for q in queue if q.get("url")}:
@@ -528,6 +548,7 @@ def main():
               f"give up on {gave_up} page(s) that failed to load {MAX_LOAD_FAILS} times")
         return
     failures.save()
+    save_screened()
     short_links.save(links)
     short_link_section(links)
     if defense_skipped:
