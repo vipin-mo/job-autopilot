@@ -51,6 +51,7 @@ import auto_apply  # noqa: E402
 import defense  # noqa: E402
 import manual_only  # noqa: E402
 import needs_you  # noqa: E402
+import off_site  # noqa: E402
 import seen_store  # noqa: E402
 import short_links  # noqa: E402
 from sponsors import lookup as sponsors  # noqa: E402
@@ -62,6 +63,7 @@ MIN_SCORE = int(config.get("RUNNER_MIN_SCORE", "40"))
 AUTO_APPROVE = config.get("RUNNER_AUTO_APPROVE_DISCOVERED", "0") == "1"
 MANUAL_MAX = int(config.get("MANUAL_ONLY_SCREEN_MAX", "15"))
 MAX_LOAD_FAILS = int(config.get("RUNNER_MAX_LOAD_FAILS", "3"))
+OFF_SITE_MAX = int(config.get("OFF_SITE_SCREEN_MAX", "10"))
 
 
 class LoadFailures:
@@ -280,21 +282,66 @@ def resolve_short_links(todo, known, screened, links, follow=None):
     return out, {"resolved": len(resolved), "retry": len(retry), "gave_up": len(lost)}
 
 
-def short_link_section(links):
-    lines = []
-    for u, e in sorted(links.items()):
-        if not short_links.given_up(e):
-            continue
-        if e.get("dest"):
-            lines.append(f"- [ ] {u}  -> {e.get('host') or '?'} (not opened: {e.get('reason')}; "
-                         f"{e.get('last_try')})\n      {e['dest']}")
-        else:
-            lines.append(f"- [ ] {u}  ({e.get('reason')}; {e['fails']} tries, last {e.get('last_try')})")
+def short_link_section(links, n_off_site=0):
+    """needs_you.md: tracker links that never resolved. Links that resolved
+    to a non-ATS careers page are ranked in data/off_site.md instead."""
+    lines = [f"- [ ] {u}  ({e.get('reason')}; {e['fails']} tries, last {e.get('last_try')})"
+             for u, e in sorted(links.items()) if short_links.given_up(e) and not e.get("dest")]
+    note = (f"{n_off_site} tracker job(s) on careers sites the runner doesn't open are ranked in "
+            f"{off_site.REPORT}.\n\n" if n_off_site else "")
     needs_you.write_section(
         "short-links", "Short links discover didn't open",
-        "These tracker links either led off the known job sites (the host is shown; discover only "
-        f"opens pages on a known ATS) or wouldn't resolve in {short_links.MAX_FAILS} runs. "
-        "Open them yourself if they look right.\n\n" + "\n".join(lines) if lines else "")
+        note + (f"These tracker links wouldn't resolve in {short_links.MAX_FAILS} runs. "
+                "Open them yourself if they look right.\n\n" + "\n".join(lines) if lines else "")
+        if (lines or note) else "")
+
+
+def screen_off_site(pw, store, n):
+    """Fit-score up to n off-site jobs (off_site.pending: only hosts in
+    search.json off_site_hosts). Read-only, in a fresh browser of its own:
+    the page is loaded and its text read; no form is touched."""
+    todo = off_site.pending(store, n)
+    if not todo:
+        return 0
+    browser = pw.chromium.launch(headless=True, env=config.child_env())
+    page = browser.new_context().new_page()
+    done = 0
+    try:
+        for e in todo:
+            label = f"{e['company']} — {e['title']}"
+            try:
+                page.goto(e["dest"], wait_until="domcontentloaded", timeout=45000)
+                page.wait_for_timeout(3000)
+                txt = form.page_text(page, 30000)
+            except Exception as ex:  # noqa: BLE001 — page didn't load
+                off_site.record_error(e, f"didn't load: {type(ex).__name__}")
+                print(f"OFFSITE  -- {label}: page didn't load ({type(ex).__name__})")
+                continue
+            if not off_site.allowed(page.url):
+                off_site.record_error(e, f"redirected to {ats_hosts.hostname(page.url)} (not in off_site_hosts)")
+                print(f"OFFSITE  -- {label}: redirected off the listed hosts, not scored")
+                continue
+            try:
+                el = answerer.eligibility(txt, e["company"], e["title"])
+            except Exception as ex:  # noqa: BLE001 — model error: retried next run
+                print(f"OFFSITE  -- {label}: {type(ex).__name__} (model; retried next run)")
+                continue
+            if el.get("page_error") and not form.looks_like_outage(txt):
+                el["page_error"] = False
+            why = gate(el)
+            if why == "PAGE_ERROR":
+                off_site.record_error(e, "page error / outage")
+                continue
+            why = "posting closed" if why == "CLOSED" else why
+            if why is None and el["fit_score"] < MIN_SCORE:
+                why = f"fit score {el['fit_score']} < {MIN_SCORE}"
+            off_site.record_screen(e, el, why)
+            SCREENED.append(screen_record({"company": e["company"], "title": e["title"], "url": e["dest"]}, el, why))
+            done += 1
+            print(f"OFFSITE {el['fit_score']:>3} {label}{f' [skip: {why[:100]}]' if why else ''}")
+    finally:
+        browser.close()
+    return done
 
 
 def flag_defense_maybe(j):
@@ -458,6 +505,8 @@ def main():
     p.add_argument("--max", type=int, default=MAX_SCREEN, help="postings to screen this run")
     p.add_argument("--manual-max", type=int, default=MANUAL_MAX,
                    help="manual-only postings to fit-score this run (never queued)")
+    p.add_argument("--off-site-max", type=int, default=OFF_SITE_MAX,
+                   help="off-site jobs (search.json off_site_hosts) to fit-score this run, read-only")
     p.add_argument("--url", help="screen just this posting (https), print the full result; no fetch")
     args = p.parse_args()
 
@@ -497,6 +546,8 @@ def main():
             todo.append(j)
     links = short_links.load()
     todo, link_counts = resolve_short_links(todo, known, screened, links)
+    off_store = off_site.load()
+    n_off_new = off_site.add([j for j in screened if j.get("short_link_error")], links, off_store)
     print(f"short links: {link_counts['resolved']} resolved, {link_counts['retry']} retry next run, "
           f"{link_counts['gave_up']} given up; defense/clearance skipped: {len(defense_skipped)}, "
           f"flagged {defense.FLAG}: {len(defense_flagged)}")
@@ -538,6 +589,7 @@ def main():
         manual = manual_only.load()
         n_manual = screen_manual_only(page, manual, args.manual_max, failures)
         browser.close()
+        n_off = screen_off_site(pw, off_store, args.off_site_max)
 
     done = {id(j) for j in screened}
     mark = to_mark_seen(screened, [j for j in todo if id(j) not in done])
@@ -545,12 +597,14 @@ def main():
         print(f"[dry-run] would add {len(added)}, mark {len(mark)} seen, "
               f"list {len(defense_skipped)} in {defense.REPORT.name}, "
               f"save {n_manual} manual-only score(s) to {manual_only.REPORT}, "
-              f"give up on {gave_up} page(s) that failed to load {MAX_LOAD_FAILS} times")
+              f"give up on {gave_up} page(s) that failed to load {MAX_LOAD_FAILS} times, "
+              f"add {n_off_new} off-site job(s) and {n_off} off-site score(s) to {off_site.REPORT.name}")
         return
     failures.save()
     save_screened()
     short_links.save(links)
-    short_link_section(links)
+    off_site.save(off_store, sponsors.lookup)
+    short_link_section(links, sum(1 for e in off_store.values() if off_site.current(e)))
     if defense_skipped:
         defense.save(defense.add(defense_skipped, defense.load()))
     if n_manual:

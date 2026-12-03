@@ -81,9 +81,12 @@ def test_off_ats_link_goes_to_needs_you_at_once(tmp_path, monkeypatch):
     assert ok == [] and retry == [] and len(lost) == 1
     e = store["https://go.example.nyc/own"]
     assert e["host"] == "careers.globex.example" and e["fails"] == 0 and short_links.given_up(e)
-    discover.short_link_section(store)
+    off = {}
+    assert discover.off_site.add(lost, store, off, "2026-11-30") == 1   # ranked in off_site.md instead
+    assert off["https://go.example.nyc/own"]["host"] == "careers.globex.example"
+    discover.short_link_section(store, n_off_site=1)
     text = needs_you.FILE.read_text()
-    assert "-> careers.globex.example" in text and "https://careers.globex.example/jobs/1" in text
+    assert "1 tracker job(s) on careers sites" in text and "careers.globex.example" not in text
 
 
 def test_each_short_link_counts_once_per_run():
