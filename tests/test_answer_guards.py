@@ -58,7 +58,7 @@ def test_cv_items(cv):
 def test_not_on_resume_answer_must_avoid_resume_items(cv, monkeypatch):
     seen = {}
 
-    def ask(f, posting, company, title, resume_text=None):
+    def ask(f, posting, company, title, resume_text=None, *rest):
         seen["resume"] = resume_text
         return "I'm proud of lantern-db, my key-value store."
     monkeypatch.setattr(answerer, "_ask_field", ask)
