@@ -234,14 +234,18 @@ def _get_json(url, timeout=15):
         return json.load(r)
 
 
-def find_greenhouse(entry, boards=(), get=None):
+def find_greenhouse(entry, boards=(), get=None, first=()):
     """The job's own Greenhouse posting URL, only if a candidate board's API
-    lists exactly this job id; else None. At most GH_MAX_TRIES requests."""
+    lists exactly this job id; else None. At most GH_MAX_TRIES requests.
+    first: boards to try before the usual candidates (learned for the host)."""
     jid = gh_jid(entry.get("dest", ""))
     if not jid:
         return None
     get = get or _get_json
-    for slug in board_candidates(entry, boards):
+    tried = entry.setdefault("gh_tried", [])
+    order = list(dict.fromkeys([*first, *board_candidates(entry, boards)]))[:GH_MAX_TRIES]
+    for slug in [x for x in order if x not in tried]:
+        tried.append(slug)
         try:
             job = get(GH_JOB_API.format(slug, jid))
         except (urllib.error.URLError, ValueError, OSError):
@@ -252,18 +256,34 @@ def find_greenhouse(entry, boards=(), get=None):
     return None
 
 
+def _learned(store):
+    """host -> board name, from jobs already matched (one company site, one board)."""
+    out = {}
+    for e in store.values():
+        m = re.match(r"https://job-boards\.greenhouse\.io/([a-z0-9-]+)/jobs/", e.get("greenhouse_url") or "")
+        if m:
+            out.setdefault(ats_hosts.hostname(e.get("dest", "")), m.group(1))
+    return out
+
+
 def convert_gh(store, boards=(), get=None, today=None):
-    """Try each not-yet-tried gh_jid entry once; a match is stored as
+    """Try each gh_jid entry once (again only when a board learned for its
+    host from another match hasn't been tried yet); a match is stored as
     "greenhouse_url" and screened by the next discover run (to_screen)."""
     done = []
-    for e in store.values():
-        if not gh_jid(e.get("dest", "")) or e.get("gh_checked"):
-            continue
-        e["gh_checked"] = today or date.today().isoformat()
-        url = find_greenhouse(e, boards, get)
-        if url:
-            e["greenhouse_url"] = url
-            done.append(e)
+    for _ in range(2):   # a match on one job can unlock the others on the same site
+        learned = _learned(store)
+        for e in store.values():
+            if not gh_jid(e.get("dest", "")) or e.get("greenhouse_url"):
+                continue
+            hint = learned.get(ats_hosts.hostname(e.get("dest", "")))
+            if e.get("gh_checked") and not (hint and hint not in e.get("gh_tried", [])):
+                continue
+            e["gh_checked"] = today or date.today().isoformat()
+            url = find_greenhouse(e, boards, get, first=[hint] if hint else ())
+            if url:
+                e["greenhouse_url"] = url
+                done.append(e)
     return done
 
 

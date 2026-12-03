@@ -144,3 +144,16 @@ def test_no_match_stays_off_site():
     store = {"s1": dict(GH)}
     off_site.convert_gh(store, [], lambda url: {"id": 1})
     assert "greenhouse_url" not in store["s1"] and store["s1"]["gh_checked"]
+
+
+def test_a_match_teaches_the_board_for_that_site():
+    def get(url):
+        if "/globexsystems/" in url:
+            return {"id": int(url.rsplit("/", 1)[1])}
+        raise off_site.urllib.error.HTTPError(url, 404, "nf", None, None)
+    store = {"a": dict(GH, company="Globex", dest="https://www.globex.example/c?gh_jid=11"),   # tries only "globex"
+             "b": dict(GH, dest="https://www.globex.example/c?gh_jid=22")}                     # finds globexsystems
+    done = off_site.convert_gh(store, [], get)
+    assert sorted(e["greenhouse_url"] for e in done) == [
+        "https://job-boards.greenhouse.io/globexsystems/jobs/11", "https://job-boards.greenhouse.io/globexsystems/jobs/22"]
+    assert all(len(e["gh_tried"]) <= off_site.GH_MAX_TRIES for e in store.values())
