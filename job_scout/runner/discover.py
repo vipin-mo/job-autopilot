@@ -129,7 +129,7 @@ def sponsor_check(jobs, policy=None, lookup=None):
     lookup = lookup or sponsors.lookup
     kept, skipped, results, memo = [], [], [], {}
     for j in jobs:
-        c = j.get("company", "")
+        c = sponsors.name_for(j)  # the company, or a board_aliases legal name
         if c not in memo:
             memo[c] = lookup(c)
             results.append(memo[c])
@@ -416,6 +416,16 @@ def screen_url(url, dry_run):
     return rep
 
 
+def to_mark_seen(screened, pending):
+    """seen_keys(screened) minus every key a job still waiting to be screened
+    uses. A duplicate (say a tracker short link that resolves to the URL of a
+    board listing kept for screening) is marked seen, but must not hide the
+    copy that is kept: seen.json is keyed by URL, so marking the duplicate's
+    URL would mark that job too, and fetch_jobs would never return it."""
+    waiting = {seen_store.key_for(x) for x in seen_keys(pending)}
+    return [x for x in seen_keys(screened) if seen_store.key_for(x) not in waiting]
+
+
 def seen_keys(jobs):
     """The jobs plus, for resolved short links, a copy under the short URL:
     fetch_jobs sees the short link again next run and must find it seen."""
@@ -509,8 +519,10 @@ def main():
         n_manual = screen_manual_only(page, manual, args.manual_max, failures)
         browser.close()
 
+    done = {id(j) for j in screened}
+    mark = to_mark_seen(screened, [j for j in todo if id(j) not in done])
     if args.dry_run:
-        print(f"[dry-run] would add {len(added)}, mark {len(screened)} seen, "
+        print(f"[dry-run] would add {len(added)}, mark {len(mark)} seen, "
               f"list {len(defense_skipped)} in {defense.REPORT.name}, "
               f"save {n_manual} manual-only score(s) to {manual_only.REPORT}, "
               f"give up on {gave_up} page(s) that failed to load {MAX_LOAD_FAILS} times")
@@ -527,9 +539,9 @@ def main():
     if AUTO_APPROVE:
         auto_approve(added, approvals)
         auto_apply.save(auto_apply.APPROVALS, approvals)
-    seen_store.mark(seen_keys(screened))
+    seen_store.mark(mark)
     print(f"added {len(added)} job(s){' (approved unless flagged)' if AUTO_APPROVE else ''}; "
-          f"marked {len(screened)} seen")
+          f"marked {len(mark)} seen")
 
 
 if __name__ == "__main__":

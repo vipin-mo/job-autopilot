@@ -55,7 +55,8 @@ MAX_FAILED_ATTEMPTS = 2
 # Red flags that keep a job out of `approve --top N`; it can still be
 # approved explicitly by number or URL.
 GATING_FLAGS = {"requires_phd", "no_sponsorship", "requires_clearance", "us_citizen_only",
-                "no_h1b_history", "no_opt", "defense_maybe", "exp_cap_exceeded"}
+                "no_h1b_history", "no_opt", "defense_maybe", "exp_cap_exceeded",
+                "itar_export_control", "export_control"}
 # Statuses that stop the agent from touching a job again on its own.
 # "unverified" = submit was clicked but no confirmation seen: retrying could
 # file a duplicate application, so a human checks first.
@@ -120,7 +121,7 @@ def sponsor_label(j):
     common-English company name matched inexactly with no alias. Looked up
     live so new overrides and aliases show at once; the tier saved by
     discover if sponsors.json isn't built."""
-    r = sponsors.lookup(j["company"])
+    r = sponsors.lookup(sponsors.name_for(j))
     if r["match"] == "no_db" and j.get("sponsor_tier"):
         h1b = f'H1B:{j["sponsor_tier"]} ({j.get("sponsor_evidence") or "saved"})'
     else:  # who it is (match) and how much they sponsor (H1B) are separate scores

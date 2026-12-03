@@ -49,6 +49,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "job_scout"))
+import ats_hosts  # noqa: E402
 import paths  # noqa: E402
 from company_key import load_aliases, normalize, pin_aliases, split_dba  # noqa: E402
 
@@ -171,7 +172,20 @@ def load_overrides(path=None):
     data = json.loads(path.read_text()) if path.exists() else {}
     return {"allow": list(data.get("allow") or []), "deny": list(data.get("deny") or []),
             "everify": dict(data.get("everify") or {}),
-            "cap_exempt_maybe": list(data.get("cap_exempt_maybe") or [])}
+            "cap_exempt_maybe": list(data.get("cap_exempt_maybe") or []),
+            "board_aliases": {str(k).lower(): v for k, v in (data.get("board_aliases") or {}).items()}}
+
+
+def name_for(job, overrides=None):
+    """The employer name to look a job up by. Usually its company name; but
+    a job on a board listed in sponsor_overrides.json "board_aliases"
+    ({"workday/globex.wd5.myworkdayjobs.com": "Globex Systems LLC"}) uses
+    that legal name. For a short name two employers share: the pin applies
+    only to jobs on that employer's own board (ats_hosts.board), never to
+    the same name elsewhere."""
+    ov = load_overrides() if overrides is None else overrides
+    b = ats_hosts.board(job.get("url") or "")
+    return (b and ov["board_aliases"].get(b)) or job.get("company", "")
 
 
 def _key(name, aliases):
