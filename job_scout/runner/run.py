@@ -276,6 +276,14 @@ def left_ats(page, ad):
     return None
 
 
+def needs_note(needs):
+    """The blocked note: unpinned model-written fields first ("unreviewed answer: ...")."""
+    unrev = [n["question"][:120] for n in needs if n.get("unreviewed")]
+    if unrev:
+        return "unreviewed answer: " + "; ".join(unrev[:8]) + " (review a dry run, then auto_apply.py pin URL)"
+    return "needs you: " + "; ".join(n["question"][:120] for n in needs[:5])
+
+
 def pick_resume(job, dest_dir):
     """(upload path, text) of this job's résumé: the base PDF chosen with
     `auto_apply.py resume-set` (job["resume"]), else profile.json resume_pdf.
@@ -318,8 +326,9 @@ def apply_one(page, job, run_dir, dry):
         def inflight(on):
             INFLIGHT.write_text(json.dumps([job["url"]])) if on else INFLIGHT.unlink(missing_ok=True)
 
-        def dump(tag, data):  # per-step fields/answers for debugging
-            (run_dir / f"{job['slug']}-{tag}.json").write_text(json.dumps(data, indent=1))
+        def dump(tag, data):  # per-step fields/answers (auto_apply.py pin reads these)
+            (run_dir / f"{job['slug']}-{tag}.json").write_text(json.dumps(
+                {"url": job["url"], "model_blank": job.get("model_blank", []), **data}, indent=1))
         return workday.apply(page, job, dry, record, shot, inflight, dump,
                              recheck=lambda: skip_before_form(job, dry))
 
@@ -352,7 +361,10 @@ def apply_one(page, job, run_dir, dry):
     page.wait_for_timeout(4000)  # ATS résumé parsers prefill fields; re-read after
     covers = form.cover_letter_inputs(page, fields, resume[0]["id"])
     if covers:
-        letter = answerer.cover_letter(form.page_text(page), job["company"], job["title"])
+        letter = job_choices.pinned_cover_letter(job["url"])
+        if letter is None and not dry:   # a live run never writes a new letter
+            return record(job["url"], "blocked", "unreviewed answer: cover letter", dry)
+        letter = letter or answerer.cover_letter(form.page_text(page), job["company"], job["title"])
         if not letter:
             return record(job["url"], "blocked", "needs you: required cover letter (model draft rejected)", dry)
         pdf = run_dir / f"{job['slug']}-cover-letter.pdf"
@@ -368,11 +380,11 @@ def apply_one(page, job, run_dir, dry):
     answers, needs = ask(fields)
     passes = [{"fields": fields, "answers": answers, "needs": needs}]
     save = lambda: (run_dir / f"{job['slug']}-answers.json").write_text(json.dumps(  # noqa: E731
-        {"fields": fields, "answers": answers, "needs": needs, "passes": passes}, indent=1))
+        {"url": job["url"], "fields": fields, "answers": answers, "needs": needs, "passes": passes,
+         "model_blank": job.get("model_blank", [])}, indent=1))
     save()
     if needs and not dry:  # a dry run fills what it can, to show the whole form
-        qs = "; ".join(n["question"][:120] for n in needs[:5])
-        return record(job["url"], "blocked", f"needs you: {qs}", dry)
+        return record(job["url"], "blocked", needs_note(needs), dry)
 
     why = left_ats(page, ad)
     if why:
@@ -382,7 +394,7 @@ def apply_one(page, job, run_dir, dry):
     save()
     all_needs = [n for ps in passes for n in ps["needs"]]
     missing = form.unanswered_required(page)   # final check, whatever extract.js read
-    problems = ([("blocked", "needs you: " + "; ".join(n["question"][:120] for n in all_needs[:5]))] if all_needs else []) + \
+    problems = ([("blocked", needs_note(all_needs))] if all_needs else []) + \
         ([("failed", "could not fill: " + "; ".join(unfilled))] if unfilled else []) + \
         ([("blocked", "required field unanswered: " + "; ".join(m[:120] for m in missing))] if missing else [])
     print(f"  required-field check: {'OK, every required question has a value' if not missing else missing}")
@@ -525,6 +537,7 @@ def main():
             job["form_url"] = adapters.for_url(job["url"]).form_url(job["url"])
             print(f"- {job['company']} — {job['title']}")
             job["resume_file"], job["resume_text"] = pick_resume(job, upload_root / job["slug"])
+            job["live"] = not args.dry_run   # live: only pinned answers for model-written fields
             page = ctx.new_page()
             try:
                 if apply_one(page, job, run_dir, args.dry_run) == "submitted":

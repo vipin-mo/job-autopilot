@@ -740,8 +740,10 @@ def apply(page, job, dry, record, shot, inflight, dump=lambda tag, data: None, r
                 dump(f"step{len(seen_steps)}-{re.sub(r'[^a-z0-9]+', '-', step.lower())}",
                      {"step": step, "fields": fields, "answers": answers, "needs": needs})
                 shot(f"needs-{len(seen_steps)}")
-                qs = "; ".join(n["question"][:120] for n in needs[:5])
-                return record(job["url"], "blocked", f"needs you ({step}): {qs}", dry)
+                unrev = [n["question"][:120] for n in needs if n.get("unreviewed")]
+                note = (f"unreviewed answer ({step}): " + "; ".join(unrev[:8]) if unrev else
+                        f"needs you ({step}): " + "; ".join(n["question"][:120] for n in needs[:5]))
+                return record(job["url"], "blocked", note, dry)
             unfilled = form.fill_all(page, fields, answers)
             unfilled += form.fill_new_fields(page, fields, ask, passes)
             dump(f"step{len(seen_steps)}-{re.sub(r'[^a-z0-9]+', '-', step.lower())}",

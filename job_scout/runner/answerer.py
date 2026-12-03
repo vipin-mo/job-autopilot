@@ -414,7 +414,7 @@ def repeats(text, earlier):
         difflib.SequenceMatcher(None, w, _words(e), autojunk=False).ratio() >= REPEAT_MIN for e in earlier)
 
 
-def drop_repeats(fields, answers, log):
+def drop_repeats(fields, answers, log, job=None):
     """An OPTIONAL free-text field whose answer repeats an earlier answer on
     the same form (log: this application's free-text answers, across passes
     and Workday steps) is left blank. Required fields are always kept."""
@@ -424,6 +424,8 @@ def drop_repeats(fields, answers, log):
             continue
         if not f.get("required") and repeats(a["value"], log):
             del answers[f["id"]]
+            if job is not None:
+                job.setdefault("model_blank", []).append(f["label"])
             print(f"  left blank (optional) {f['label'][:60]!r}: repeats an earlier answer on this form")
             continue
         log.append(a["value"])
@@ -432,11 +434,19 @@ def drop_repeats(fields, answers, log):
 def override_for(f, pinned, company="", title=""):
     """This field's per-job override (auto_apply.py answer), checked like any
     answer: ("answer", value), ("needs", why), or None if none applies."""
-    label = (f.get("label") or "").lower()
-    value = next((v for sub, v in pinned if sub.lower() in label), None)
-    if value is None:
+    key = job_choices.label_key(f.get("label"))
+    hit = next((o for o in pinned if o["exact"] and job_choices.label_key(o["label"]) == key), None) or \
+        next((o for o in pinned if not o["exact"] and o["label"].lower() in key), None)
+    if hit is None:
         return None
+    value = hit["value"]
+    if value == "" and hit["exact"]:
+        return "blank", None          # pinned as "leave blank"
     opts, kind = f.get("options") or [], f["kind"]
+    if isinstance(value, bool):
+        value = "yes" if value else "no"
+    if isinstance(value, list):
+        value = ";".join(value)
     if kind == "checkbox":
         low = str(value).strip().lower()
         if low not in ("yes", "true", "no", "false"):
@@ -479,7 +489,9 @@ def answer(fields, posting_text, company, title, resume_text=None, job=None):
                 kind, v = hit
                 if kind == "answer":
                     answers[f["id"]] = {"value": v, "basis": "your override (auto_apply.py answer)"}
-                elif f.get("required"):
+                    if is_essay(f, v) and job is not None:   # later essays must see it (story rule)
+                        log_pinned_essay(f, v, job)
+                elif kind == "needs" and f.get("required"):
                     needs.append({"id": f["id"], "question": f["label"], "why": v})
                 continue
         v = answers_table.resolve(f, fields, company, table_context(job))
@@ -497,7 +509,12 @@ def answer(fields, posting_text, company, title, resume_text=None, job=None):
     # "AI Policy for Application") gets no model-written essays — you write those
     ai_policy = any(AI_POLICY_RX.search(f.get("label") or "") for f in fields)
     log = job.setdefault("essay_log", []) if job is not None else []   # this application's essays so far
+    live = bool(job and job.get("live"))
     for f in remaining:
+        if live:   # a live run never asks the model: only answers you reviewed and pinned
+            needs.append({"id": f["id"], "question": f["label"], "why": f"unreviewed answer: {f['label'][:150]}",
+                          "unreviewed": True})
+            continue
         if ai_policy and f["kind"] == "textarea":
             if f.get("required"):
                 needs.append({"id": f["id"], "question": f["label"],
@@ -510,7 +527,9 @@ def answer(fields, posting_text, company, title, resume_text=None, job=None):
             needs.append({"id": f["id"], "question": f["label"], "why": val, **extra})
         elif kind == "needs":
             print(f"  left blank (optional) {f['label'][:60]!r}: {val[:160]}")
-    drop_repeats(fields, answers, job.setdefault("text_log", []) if job is not None else [])
+        if kind != "answer" and not f.get("required") and job is not None:
+            job.setdefault("model_blank", []).append(f["label"])   # pinned as "leave blank"
+    drop_repeats(fields, answers, job.setdefault("text_log", []) if job is not None else [], job)
     return answers, needs
 
 
@@ -529,6 +548,19 @@ def _checked(f, val, company, title, resume_text, not_on_resume):
         if dup:
             return f"answer names {', '.join(dup)}, already on the uploaded résumé"
     return None
+
+
+def log_pinned_essay(f, text, job):
+    """Add a pinned essay to this application's essay log. A dry run asks the
+    checker for its story names; a live run (no model calls) logs the text only."""
+    main, mentions = "", []
+    if not job.get("live"):
+        try:
+            v = fact_check(text, job.get("essay_log", []))
+            main, mentions = v["main_story"], v["mentions"]
+        except Exception:  # noqa: BLE001 — the story names are a help, not a gate here
+            pass
+    job.setdefault("essay_log", []).append({"label": f["label"], "text": text, "main": main, "mentions": mentions})
 
 
 def is_essay(f, val):

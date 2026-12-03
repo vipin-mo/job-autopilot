@@ -140,7 +140,7 @@ def test_short_link_section_lists_given_up(tmp_path, monkeypatch):
     assert "https://go.example.nyc/gone" in text and "go.example.nyc/a " not in text
 
 
-NAMES = ["Vandelay Defense", "Initech Federal", "The Aerospace Corporation"]
+NAMES = ["Vandelay Defense", "Initech Federal", "The Orbital Works Corporation"]
 
 
 SKIP, FLAG = "skip", "flag"
@@ -150,8 +150,8 @@ SKIP, FLAG = "skip", "flag"
     ("Vandelay Defense", "Software Engineer", SKIP),
     ("Vandelay Defense Systems, Inc.", "Software Engineer", SKIP),
     ("Initech Federal", "Data Engineer", SKIP),
-    ("Aerospace", "Embedded Engineer", SKIP),                      # same company_key as The Aerospace Corporation
-    ("Globex Aerospace", "Embedded Engineer", None),               # a different company
+    ("Orbital Works", "Embedded Engineer", SKIP),                    # same company_key as The Orbital Works Corporation
+    ("Globex Orbital", "Embedded Engineer", None),                 # a different company
     ("Globex", "Software Engineer (TS/SCI)", SKIP),
     ("Globex", "Software Engineer, Secret Clearance Required", SKIP),
     ("Globex", "Top Secret Cleared Backend Engineer", SKIP),
