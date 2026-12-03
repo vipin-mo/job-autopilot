@@ -52,6 +52,8 @@ import defense  # noqa: E402
 import manual_only  # noqa: E402
 import needs_you  # noqa: E402
 import off_site  # noqa: E402
+import picks  # noqa: E402
+import job_choices  # noqa: E402
 import seen_store  # noqa: E402
 import short_links  # noqa: E402
 from sponsors import lookup as sponsors  # noqa: E402
@@ -237,6 +239,12 @@ def screen_manual_only(page, store, n, failures):
     """Fit-score up to n unscreened manual-only jobs, in place. Never queues."""
     done = 0
     for m in manual_only.pending(store, n):
+        why = NEEDS_SPONSOR and defense.reason(m.get("company", ""), m.get("title", ""))
+        if why:   # no model call for a defense / clearance job
+            manual_only.record_screen(m, None, "", f"defense/clearance: {why}")
+            done += 1
+            print(f"MANUAL  -- {m['company']} — {m['title']} [defense/clearance: {why}]")
+            continue
         got = screen(page, m, failures)
         if got is None:
             continue
@@ -383,6 +391,7 @@ def queue_entry(j, e):
         "sponsor_match": j.get("sponsor_match"),
         **({"cap_exempt_maybe": True} if j.get("cap_exempt_maybe") else {}),
         **({"how_heard": j["how_heard"]} if j.get("how_heard") else {}),   # a row that names its own source
+        **({"picks_score": j["picks_score"]} if j.get("picks_score") else {}),   # the daily task's 1-10 fit
         "red_flags": sorted(set((j.get("red_flags") or []) + e["red_flags"])),
         "source": j.get("source", ""), "url": j["url"],
         **({"short_url": j["short_url"]} if j.get("short_url") else {}),
@@ -514,18 +523,27 @@ def main():
     args = p.parse_args()
 
     answerer.assert_sandboxed()
+    picks.sync_master(dry=args.dry_run)   # your master -> $JOBSEARCH_DIR (warns on a conflict, never stops)
     if args.url:
         screen_url(args.url, args.dry_run)
         return
     subprocess.run([sys.executable, str(config.ROOT / "job_scout" / "fetch_jobs.py")], check=True,
                    env=config.child_env())
     fresh = json.loads((config.paths.DATA_DIR / "raw" / "latest.json").read_text())["jobs"]
+    inbox = []
+    if config.paths.jobsearch_dir():   # the daily Gmail picks (picks.py)
+        done, state = picks.import_picks(save=not args.dry_run)
+        inbox = picks.inbox_jobs(state)
+        print(f"daily picks: {sum(len(v) for v in done.values())} new row(s); {len(inbox)} ATS posting(s) to screen"
+              + "".join(f"; {k} {len(v)}" for k, v in done.items() if k != "inbox"))
+        seen_now = seen_store.load()
+        fresh += [j for j in inbox if not seen_store.is_seen(j, seen_now)]
 
     queue = auto_apply.load(auto_apply.TO_APPLY, [])
     approvals = auto_apply.load(auto_apply.APPROVALS, {})
     apps = auto_apply.load(auto_apply.APPLICATIONS, {})
     known = {norm_url(j["url"]) for j in queue if j.get("url")}
-    applied = set(apps)
+    applied = set(apps) | set(auto_apply.load(picks.MANUAL_APPS, {}))   # incl. jobs you applied to yourself
 
     todo, screened, added, defense_skipped, defense_flagged = [], [], [], [], []
     for j in fresh:
@@ -536,6 +554,9 @@ def main():
             screened.append(j)
             defense_skipped.append((j, why_defense))
             print(f"skip  {j['company']} — {j['title']}: {why_defense} (-> defense.md)")
+        elif defense.staffing(j.get("company", "")):
+            screened.append(j)
+            print(f"skip  {j['company']} — {j['title']}: {defense.staffing(j['company'])}")
         elif not (j.get("url") or "").startswith("http"):
             screened.append(j)  # nothing to apply to
         elif norm_url(j["url"]) in known or match_key(j["company"], j["title"]) in applied:
@@ -602,6 +623,8 @@ def main():
                 continue
             entry = queue_entry(j, e)
             added.append(entry)
+            if j.get("resume_track") and not args.dry_run:   # the daily pick's résumé
+                job_choices.set_resume(j["url"], j["resume_track"])
             print(f"ADD   {e['fit_score']:>3} {j['company']} — {j['title']} ({entry['location']}, {entry['comp'] or 'pay n/a'})")
         manual = manual_only.load()
         n_manual = screen_manual_only(page, manual, args.manual_max, failures)
@@ -619,6 +642,7 @@ def main():
         return
     failures.save()
     save_screened()
+    picks.mark_screened([j for j in screened if j.get("picks_key")])
     short_links.save(links)
     off_site.save(off_store, sponsors.lookup)
     short_link_section(links, sum(1 for e in off_store.values() if off_site.current(e)))
@@ -634,6 +658,9 @@ def main():
     seen_store.mark(mark)
     print(f"added {len(added)} job(s){' (approved unless flagged)' if AUTO_APPROVE else ''}; "
           f"marked {len(mark)} seen")
+    n = picks.export_status(quiet=True)
+    if n is not None:
+        print(f"job-status.csv: {n} job(s)")
 
 
 if __name__ == "__main__":

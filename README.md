@@ -312,6 +312,33 @@ you record `yes` (STEM OPT extensions need an E-Verify employer).
 `no_h1b_history` and `no_opt` (the posting rejects OPT/CPT/F-1) are gating
 flags: `approve --top` skips them, but you can still approve by number.
 
+## Daily Gmail picks (optional)
+
+If a separate daily task turns your job-alert emails into a folder with
+`jobs-tracker.csv` and `daily/<date>.md` reports, set `JOBSEARCH_DIR` in
+`.env` and job-autopilot becomes the one record of what you found and applied
+to. Each file has one writer:
+
+| File | Written by | Read by |
+|---|---|---|
+| `jobs-tracker.csv`, `daily/*.md` | the daily task (you: the tracker's `status` column) | job-autopilot |
+| `job-status.csv` | job-autopilot (after discover, runs, `record`, `skip`, `import-picks`, `log-manual`) | the daily task |
+| `h1b-sponsors.csv` | job-autopilot (each sponsor rebuild, or `export-sponsors`) | the daily task |
+| `master-career-bank.md` (copy) | job-autopilot (from your résumé folder's master) | the daily task |
+
+- `auto_apply.py import-picks` (also at the start of discover) routes each
+  tracker row: an employer posting on a known ATS is screened like any new
+  listing (every gate, never auto-approved); an employer site goes to
+  `data/off_site.md`; a row with only a LinkedIn / Glassdoor / Jobright link
+  goes to `data/manual_picks.md` (those pages are never opened); "applied"
+  rows become manual applications; "skipped" rows wait until you set them
+  back to "new" (unless job-autopilot itself skipped the job).
+- `auto_apply.py log-manual "COMPANY" "TITLE" [--url U] [--date YYYY-MM-DD] [--via V]`
+  records a job you applied to yourself (`data/manual_applications.json`):
+  it is never auto-applied and counts as applied everywhere.
+- If the master copy in `JOBSEARCH_DIR` was edited, it is not overwritten:
+  every run warns and writes `MASTER_CONFLICT.md` there until the copies match.
+
 ## Optional integrations
 
 - **Workday:** set `ATS_EMAIL` / `ATS_PASSWORD` in `.env`. The runner signs

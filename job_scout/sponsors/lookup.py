@@ -581,3 +581,70 @@ def short(res):
 if __name__ == "__main__":
     for name in sys.argv[1:]:
         print(json.dumps(lookup(name), indent=1, ensure_ascii=False))
+
+
+EXPORT_COLS = ["company_key", "legal_name", "aliases", "tier", "uscis_initial", "tech_lca", "wage_1", "wage_2",
+               "declining", "cap_exempt_maybe", "built_date"]
+
+
+def export_rows(db=None, overrides=None):
+    """One row per employer (company key, aliases applied) for the daily
+    task: every employer with an H-1B record (tier strong / some), every
+    cap_exempt_maybe employer whatever its tier, and your allow / deny
+    overrides. USCIS initial approvals and tech LCAs count the same window as
+    the "strong" tier."""
+    db = load_db() if db is None else db
+    if db is None:
+        return []
+    ov = load_overrides() if overrides is None else overrides
+    allow = {_key(n, db.aliases) for n in ov["allow"]}
+    deny = {_key(n, db.aliases) for n in ov["deny"]}
+    s_uscis, s_lca = thresholds()
+    variants = defaultdict(set)
+    for v, c in db.aliases.items():
+        if not str(v).startswith("_"):
+            variants[c].add(v)
+    out = []
+    for c, keys in db.by_key.items():
+        tot = _sum(db, keys)
+        any_init = sum(x["approved"] for x in tot["uscis_initial_by_fy"].values())
+        u, lca = window_uscis(db, tot), window_lca(db, tot)
+        tier = ("strong" if u >= s_uscis and lca >= s_lca else "some" if any_init >= 1 or tot["lca_tech"] >= 1
+                else "not_found")
+        tier = "deny" if c in deny else "strong" if c in allow else tier
+        main = max(keys, key=lambda k: db.records[k].get("lca_total", 0))
+        names = [n for k in keys for n in db.records[k].get("names", [])]
+        legal = (db.records[main].get("names") or [main])[0]
+        exempt = cap_exempt_maybe(legal, names, tot["naics"], ov)
+        if tier == "not_found" and not exempt:
+            continue
+        out.append({"company_key": c, "legal_name": legal,
+                    "aliases": "; ".join(sorted(variants.get(c, set()) - {c})),
+                    "tier": tier, "uscis_initial": u, "tech_lca": lca,
+                    "wage_1": tot["lca_tech_wage1"], "wage_2": tot["lca_tech_wage2"],
+                    "declining": "yes" if declining(db, tot) else "no",
+                    "cap_exempt_maybe": "yes" if exempt else "no",
+                    "built_date": db.meta.get("build_date", "")})
+    return sorted(out, key=lambda r: r["company_key"])
+
+
+def export_csv(path, db=None, overrides=None):
+    """Write the rows to path atomically (temp file, then rename). Returns the count."""
+    import csv
+    import io
+    import tempfile
+    rows = export_rows(db, overrides)
+    buf = io.StringIO()
+    w = csv.DictWriter(buf, fieldnames=EXPORT_COLS)
+    w.writeheader()
+    w.writerows(rows)
+    path = Path(path)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", newline="", encoding="utf-8") as fh:
+            fh.write(buf.getvalue())
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    return len(rows)

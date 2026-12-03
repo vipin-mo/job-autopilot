@@ -22,6 +22,9 @@ approval.
                                    (merged match: [a]ll keeps the whole group, [m]ain only, [n]o)
   sponsor-confirm --all-unconfirmed  the same, for each flagged company in the queue + latest fetch; q quits
   everify COMPANY yes|no|unknown   record what you found at e-verify.gov (shown in review)
+  export-sponsors                  write $JOBSEARCH_DIR/h1b-sponsors.csv from data/sponsors.json (no rebuild)
+  import-picks                     import the daily Gmail picks ($JOBSEARCH_DIR/jobs-tracker.csv; see picks.py)
+  log-manual "COMPANY" "TITLE" [--url U] [--date D] [--via V]  a job you applied to yourself
   resume-set URL ai|ml|swe|cloud|fde   upload that base résumé for this job (essays read its text)
   answer URL "LABEL PART" "VALUE"  this job's answer for any field whose label contains LABEL PART
                                    (used before the profile table and the model; banned claims still checked)
@@ -46,6 +49,7 @@ sys.path.insert(0, str(ROOT / "job_scout"))
 import ats_hosts  # noqa: E402
 import job_choices  # noqa: E402
 import manual_only  # noqa: E402
+import picks  # noqa: E402
 from apply_tracking import norm_url, record_applied  # noqa: E402
 from company_key import aliases_path, company_key  # noqa: E402
 from paths import DATA_DIR, resume_pdf  # noqa: E402
@@ -511,6 +515,44 @@ def cmd_pin(args):
         print(f"  {label[:70]!r}: {v!r}" if not isinstance(v, str) or not v.startswith("(") else f"  {label[:70]!r}: {v}")
 
 
+ROUTE_LABEL = {"inbox": "to screening (ATS posting)", "off_site": "off_site.md (employer site)",
+               "manual_pick": "manual_picks.md (job-board link only)", "manual_applied": "manual applications",
+               "csv_skipped": "skipped in the tracker", "known": "already in job-autopilot"}
+
+
+def cmd_export_sponsors(_args):
+    import paths
+    js = paths.jobsearch_dir()
+    if not (js and js.is_dir()):
+        sys.exit("JOBSEARCH_DIR is not set in .env (or is not a folder)")
+    if sponsors.load_db() is None:
+        sys.exit("data/sponsors.json not built (bash scripts/build_sponsors.sh)")
+    n = sponsors.export_csv(js / "h1b-sponsors.csv")
+    print(f"wrote h1b-sponsors.csv: {n:,} employers")
+
+
+def cmd_import_picks(_args):
+    try:
+        done, _ = picks.import_picks()
+    except FileNotFoundError as e:
+        sys.exit(str(e))
+    total = sum(len(v) for v in done.values())
+    print(f"import-picks: {total} new or changed row(s)")
+    for route, rows in done.items():
+        print(f"  {ROUTE_LABEL.get(route, route)}: {len(rows)}")
+    for r in done.get("manual_applied", []):
+        print(f"    applied: {r['company']} — {r['title']} ({r.get('applied_date', '?')})")
+
+
+def cmd_log_manual(args):
+    try:
+        new = picks.log_manual(args.company, args.title, args.url or "", args.date, args.via)
+    except ValueError as e:
+        sys.exit(str(e))
+    print(f"{'recorded' if new else 'updated'} manual application: {args.company} — {args.title} "
+          f"({args.date or picks.today()}, via {args.via}) in {picks.MANUAL_APPS}")
+
+
 def cmd_everify(args):
     sponsors.set_everify(args.company, args.value)
     print(f"E-Verify for {args.company}: {args.value} (saved in {sponsors.overrides_path()})")
@@ -530,7 +572,9 @@ def main():
             s.add_argument("--include-flagged", action="store_true")
         else:
             s.add_argument("--note", help="why (saved in approvals.json)")
-        s.set_defaults(fn=lambda a, d=decision: decide(a, d))
+        fn = lambda a, d=decision: decide(a, d)  # noqa: E731
+        fn.decides = True
+        s.set_defaults(fn=fn)
     sub.add_parser("status").set_defaults(fn=cmd_status)
     n = sub.add_parser("next"); n.add_argument("--cap", type=int); n.set_defaults(fn=cmd_next)
     rc = sub.add_parser("record")
@@ -561,6 +605,15 @@ def main():
     an.add_argument("label", help="part of the field's label (any case)")
     an.add_argument("value")
     an.set_defaults(fn=cmd_answer)
+    sub.add_parser("import-picks").set_defaults(fn=cmd_import_picks)
+    sub.add_parser("export-sponsors").set_defaults(fn=cmd_export_sponsors)
+    lm = sub.add_parser("log-manual")
+    lm.add_argument("company")
+    lm.add_argument("title")
+    lm.add_argument("--url", default="")
+    lm.add_argument("--date", help="YYYY-MM-DD (default today)")
+    lm.add_argument("--via", default="other", choices=[v for v in picks.VIA if v != "daily-picks"])
+    lm.set_defaults(fn=cmd_log_manual)
     pn = sub.add_parser("pin")
     pn.add_argument("url")
     pn.add_argument("--run", help="a runs/ folder name (default: the job's latest run)")
@@ -568,6 +621,8 @@ def main():
     pn.set_defaults(fn=cmd_pin)
     args = p.parse_args()
     args.fn(args)
+    if args.fn in (cmd_record, cmd_import_picks, cmd_log_manual) or getattr(args.fn, "decides", False):
+        picks.export_status(quiet=True)   # $JOBSEARCH_DIR/job-status.csv for the daily task
 
 
 if __name__ == "__main__":

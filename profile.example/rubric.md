@@ -23,5 +23,12 @@ Anything explicitly requiring 4+ years, or titled Senior/Staff/Principal/Lead, i
 
 Anchors: 85-100 exceptional; 60-84 strong; 40-59 a stretch; <40 skip.
 
+Score low (below 40): frontend roles built on a framework not in your CV;
+research roles that need a PhD or publications (also flag requires_phd).
+
+## Boosts (add up to +10; never above 100)
+- +5: H-1B cap-exempt employers (universities, university hospitals, non-profit research labs).
+- +5: the posting says new grad, early career, or 0-3 years of experience.
+
 ## Red flags (never lower the score)
 snake_case strings such as requires_phd, no_sponsorship, contract_role.

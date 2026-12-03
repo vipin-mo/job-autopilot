@@ -65,6 +65,13 @@ def resume_pdf():
     return PROFILE_DIR / profile().get("resume_pdf", "resume.pdf")
 
 
+def jobsearch_dir():
+    """The daily-picks folder (.env JOBSEARCH_DIR; the shell's environment
+    wins), or None when it isn't set. Only this one key is read from .env."""
+    v = os.environ.get("JOBSEARCH_DIR") or read_env_file().get("JOBSEARCH_DIR")
+    return Path(v).expanduser() if v else None
+
+
 def full_name():
     i = profile()["identity"]
     return f"{i['first']} {i['last']}"

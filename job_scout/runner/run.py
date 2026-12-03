@@ -27,6 +27,7 @@ from playwright.sync_api import sync_playwright
 from . import adapters, answerer, banned_claims, config, form, gmail, resume_file, workday
 import ats_hosts  # noqa: E402 — on sys.path via config
 import job_choices  # noqa: E402
+import picks  # noqa: E402
 import defense  # noqa: E402
 import manual_only  # noqa: E402
 import needs_you  # noqa: E402
@@ -89,6 +90,8 @@ def pre_form_reason(job):
     company, title = job.get("company", ""), job.get("title", "")
     if manual_only.is_manual_only(company):
         return "manual-only company (apply by hand)"
+    if defense.staffing(company):
+        return defense.staffing(company)
     if not NEEDS_SPONSOR:
         return None
     why = defense.reason(company, title)
@@ -542,6 +545,7 @@ def main():
     if not config.RESUME.exists():
         sys.exit(f"résumé not found: {config.RESUME} (set resume_pdf in profile.json)")
     answerer.assert_sandboxed()
+    picks.sync_master(dry=args.dry_run)   # your master -> $JOBSEARCH_DIR (warns on a conflict, never stops)
     recover_inflight(args.dry_run)
     if config.AUTO_APPROVE_TOP and not args.dry_run:
         subprocess.run(AUTO_APPLY + ["approve", "--top", str(config.AUTO_APPROVE_TOP)], check=False,
@@ -620,6 +624,9 @@ def main():
             "`python3 job_scout/auto_apply.py record URL --status submitted --note ...`.\n\n"
             + "\n".join(lines), NEEDS_YOU)
         print(f"wrote {NEEDS_YOU} ({len(manual)} job(s))")
+    n = picks.export_status(quiet=True)   # the daily task reads it
+    if n is not None:
+        print(f"job-status.csv: {n} job(s)")
 
 
 if __name__ == "__main__":
