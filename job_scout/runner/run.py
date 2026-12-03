@@ -3,6 +3,7 @@
   python -m job_scout.runner.run              # submit (respects the 10/day cap)
   python -m job_scout.runner.run --dry-run    # fill everything, never submit
   python -m job_scout.runner.run --url URL --dry-run   # one job (must be approved)
+  python -m job_scout.runner.run --url URL --handoff   # fill it, then YOU solve any CAPTCHA and click Submit
 
 Work list and bookkeeping go through job_scout/auto_apply.py (`next` /
 `record`), the same path the Chrome agent uses. Jobs on ATSs without an
@@ -276,6 +277,46 @@ def left_ats(page, ad):
     return None
 
 
+HANDOFF_WAIT = int(config.get("RUNNER_HANDOFF_WAIT", "900"))   # seconds you have to finish by hand
+
+
+def handoff_submit(page, job, shot, wait=None, poll_ms=2000, clock=time.time):
+    """Hand-off: the form is filled and checked; YOU solve any CAPTCHA (or
+    emailed code) and click Submit in the open browser window. The runner
+    never clicks Submit or touches a CAPTCHA here; it only watches:
+      confirmation page seen         -> submitted
+      a POST went to the job site    -> unverified (never retried on its own)
+      nothing sent before the wait / the window closed -> blocked
+    The in-flight marker is set while it waits, so a crash can't lead to a
+    second submission."""
+    wait = HANDOFF_WAIT if wait is None else wait
+    host = ats_hosts.hostname(page.url)
+    sent = []
+    page.on("request", lambda r: r.method == "POST" and ats_hosts.hostname(r.url) == host and sent.append(r.url))
+    INFLIGHT.write_text(json.dumps([job["url"]]))
+    print(f"  >>> YOUR TURN: the form is filled. In the browser window, solve the CAPTCHA if one appears and "
+          f"click Submit yourself. Waiting up to {wait // 60} min for the confirmation page…")
+    deadline = clock() + wait
+    while clock() < deadline:
+        try:
+            if form.confirmed(page):
+                after = shot("confirmation")
+                return after_submit(job["url"], "submitted", f"hand-off: you submitted; confirmation seen; screenshot {after}",
+                                    False)
+            page.wait_for_timeout(poll_ms)
+        except Exception:  # noqa: BLE001 — window closed
+            break
+    try:
+        after = shot("handoff-end")
+    except Exception:  # noqa: BLE001
+        after = "(window closed)"
+    if sent:
+        return after_submit(job["url"], "unverified", "hand-off: a submit was sent but no confirmation was seen; "
+                            f"check your email before retrying; screenshot {after}", False)
+    return after_submit(job["url"], "blocked", f"hand-off: not submitted (no submit sent within {wait // 60} min or "
+                        f"window closed); screenshot {after}", False)
+
+
 def needs_note(needs):
     """The blocked note: unpinned model-written fields first ("unreviewed answer: ...")."""
     unrev = [n["question"][:120] for n in needs if n.get("unreviewed")]
@@ -321,6 +362,9 @@ def apply_one(page, job, run_dir, dry):
         return skip(job["url"], reason, dry)
 
     if ad is adapters.WORKDAY:
+        if job.get("handoff") and not dry:   # Workday's own flow clicks Submit on its Review step
+            print("  hand-off is not supported for Workday jobs yet; nothing done")
+            return "handoff-unsupported"
         job["posting_text"] = form.page_text(page, 20000)
 
         def inflight(on):
@@ -411,7 +455,11 @@ def apply_one(page, job, run_dir, dry):
     before = shot("before-submit")
     if dry:
         print(f"  [dry-run] filled {sum(len(ps['answers']) for ps in passes)} field(s); screenshot {before}")
+        if job.get("handoff"):
+            print("  [dry-run] hand-off: a live run would now wait for you to solve any CAPTCHA and click Submit")
         return "dry-run"
+    if job.get("handoff"):   # you click Submit; the runner only watches for the result
+        return handoff_submit(page, job, shot)
     if form.captcha_visible(page):
         return record(job["url"], "blocked", "captcha before submit", dry)
 
@@ -480,7 +528,11 @@ def main():
     p.add_argument("--dry-run", action="store_true", help="fill forms but never click submit or record")
     p.add_argument("--url", help="only this approved job")
     p.add_argument("--cap", type=int, help="override today's remaining budget (lower only)")
+    p.add_argument("--handoff", action="store_true",
+                   help="with --url: fill the form, then YOU solve any CAPTCHA and click Submit (visible browser)")
     args = p.parse_args()
+    if args.handoff and not args.url:
+        sys.exit("--handoff needs --url (one job at a time: you finish it by hand)")
 
     config.RUNS_DIR.mkdir(parents=True, exist_ok=True)
     if config.paths.using_example() and not args.dry_run:
@@ -521,11 +573,11 @@ def main():
     no_pw = config.get("RUNNER_NO_PASSWORD") == "1"
     with sync_playwright() as pw:
         if no_pw and SESSION.exists():  # reuse a saved sign-in; never type the password
-            browser = pw.chromium.launch(headless=config.HEADLESS, env=config.child_env())
+            browser = pw.chromium.launch(headless=config.HEADLESS and not args.handoff, env=config.child_env())
             ctx = browser.new_context(storage_state=str(SESSION),
                                       viewport={"width": 1400, "height": 1000})
         else:
-            ctx = pw.chromium.launch_persistent_context(str(config.PROFILE_DIR), headless=config.HEADLESS,
+            ctx = pw.chromium.launch_persistent_context(str(config.PROFILE_DIR), headless=config.HEADLESS and not args.handoff,
                                                         viewport={"width": 1400, "height": 1000},
                                                         env=config.child_env())
         submitted = 0
@@ -538,6 +590,7 @@ def main():
             print(f"- {job['company']} — {job['title']}")
             job["resume_file"], job["resume_text"] = pick_resume(job, upload_root / job["slug"])
             job["live"] = not args.dry_run   # live: only pinned answers for model-written fields
+            job["handoff"] = args.handoff
             page = ctx.new_page()
             try:
                 if apply_one(page, job, run_dir, args.dry_run) == "submitted":
