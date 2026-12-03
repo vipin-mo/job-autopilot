@@ -239,6 +239,12 @@ def screen_manual_only(page, store, n, failures):
     """Fit-score up to n unscreened manual-only jobs, in place. Never queues."""
     done = 0
     for m in manual_only.pending(store, n):
+        why = NEEDS_SPONSOR and defense.reason(m.get("company", ""), m.get("title", ""))
+        if why:   # no model call for a defense / clearance job
+            manual_only.record_screen(m, None, "", f"defense/clearance: {why}")
+            done += 1
+            print(f"MANUAL  -- {m['company']} — {m['title']} [defense/clearance: {why}]")
+            continue
         got = screen(page, m, failures)
         if got is None:
             continue
@@ -548,6 +554,9 @@ def main():
             screened.append(j)
             defense_skipped.append((j, why_defense))
             print(f"skip  {j['company']} — {j['title']}: {why_defense} (-> defense.md)")
+        elif defense.staffing(j.get("company", "")):
+            screened.append(j)
+            print(f"skip  {j['company']} — {j['title']}: {defense.staffing(j['company'])}")
         elif not (j.get("url") or "").startswith("http"):
             screened.append(j)  # nothing to apply to
         elif norm_url(j["url"]) in known or match_key(j["company"], j["title"]) in applied:

@@ -90,6 +90,8 @@ def pre_form_reason(job):
     company, title = job.get("company", ""), job.get("title", "")
     if manual_only.is_manual_only(company):
         return "manual-only company (apply by hand)"
+    if defense.staffing(company):
+        return defense.staffing(company)
     if not NEEDS_SPONSOR:
         return None
     why = defense.reason(company, title)

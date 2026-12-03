@@ -7,7 +7,8 @@ runner/discover.py, only if you need sponsorship:
   - SKIPS a job whose company is in search.json "defense_companies" (same
     matching as the manual-only list, aliases included) or whose title has
     a hard term (HARD_RX: clearance, TS/SCI, top secret, public trust,
-    US person / citizen, ITAR, DoD). Skipped jobs are marked seen and
+    US person / citizen, ITAR, DoD, Secret Cloud, PEET; "Dedicated Cloud" and
+    "ADC" only at Amazon / AWS). Skipped jobs are marked seen and
     listed in data/defense.md (newest first), so you can spot a wrong skip
     and apply by hand.
   - FLAGS a job whose title has only a soft term (SOFT_RX: defense, federal,
@@ -16,6 +17,8 @@ runner/discover.py, only if you need sponsorship:
     and gets the gating flag defense_maybe, so it is never auto-approved;
     the flag itself never marks a job seen.
 runner/run.py checks reason() again right before opening the form.
+staffing(): search.json "staffing_companies" are skipped the same way
+(always, not only when you need sponsorship).
 
   data/defense.json   {key: {company, title, url, found, reason}}
   data/defense.md     the same as a table
@@ -35,7 +38,11 @@ REPORT = DATA_DIR / "defense.md"
 FLAG = "defense_maybe"
 HARD_RX = re.compile(
     r"(?i)\b(clearances?|ts\s*/?\s*sci|top[\s-]secret|public trust|"
-    r"(u\.?s\.?|united states) (persons?|citizens?(hip)?)|itar|dod|department of defen[cs]e)\b")
+    r"(u\.?s\.?|united states) (persons?|citizens?(hip)?)|itar|dod|department of defen[cs]e|"
+    r"secret cloud|peet)\b")
+# AWS's classified-cloud programs: these words mean defense only at Amazon / AWS
+AMAZON_RX = re.compile(r"(?i)^\s*(amazon|aws)\b")
+AMAZON_ONLY_RX = re.compile(r"\b((?i:dedicated cloud)|ADC)\b")
 SOFT_RX = re.compile(
     r"(?i)\b(defen[cs]e|federal|government|gov\s*cloud|national security|public sector|"
     r"polygraph|intelligence community)\b")
@@ -51,7 +58,18 @@ def reason(company, title, names_=None):
     if manual_only.matches_any(company or "", names() if names_ is None else names_):
         return "defense company (search.json defense_companies)"
     m = HARD_RX.search(title or "")
-    return f"title says {m.group(0)!r}" if m else None
+    if m:
+        return f"title says {m.group(0)!r}"
+    m = AMAZON_RX.search(company or "") and AMAZON_ONLY_RX.search(title or "")
+    return f"title says {m.group(0)!r} (an AWS classified-cloud program)" if m else None
+
+
+def staffing(company, names_=None):
+    """Why the job is skipped as a staffing / contracting company
+    (search.json "staffing_companies", same matching as defense), or None."""
+    listed = search_config().get("staffing_companies", []) if names_ is None else names_
+    return "staffing / contract company (search.json staffing_companies)" \
+        if manual_only.matches_any(company or "", listed) else None
 
 
 def maybe(title):
