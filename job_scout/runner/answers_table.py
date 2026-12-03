@@ -45,6 +45,18 @@ P = {
 }
 EMPLOYMENT, EDUCATION = PROF.get("employment", []), PROF.get("educationEntries", [])
 _HS = PROF.get("education", {})
+LANGUAGES = [x for x in PROF.get("languages") or [] if isinstance(x, dict) and x.get("name")]
+# a language question: "languages", or one of your languages named with a level word
+LANGUAGE_RX = r"\blanguages?\b" + ("|(?=.*\\b(" + "|".join(re.escape(x["name"]) for x in LANGUAGES) +
+                                    r")\b).*\b(level|proficien\w*|fluen\w*|how well|rate)\b" if LANGUAGES else "")
+# language level words -> rank (5 = native); options are ranked the same way
+LEVELS = [
+    (5, r"native|bilingual|mother tongue|first language"),
+    (4, r"fluent|full professional|advanced|highly proficient|c2|c1"),
+    (3, r"professional working|upper[- ]intermediate|proficient|b2"),
+    (2, r"intermediate|limited working|conversational|working knowledge|b1"),
+    (1, r"basic|elementary|beginner|novice|a1|a2"),
+]
 LOCATIONS = _PREF.get("preferred_locations") or []
 # what a preferred location matches in an office list ("SF Bay Area" -> "Palo Alto, CA")
 LOCATION_WORDS = {
@@ -267,6 +279,7 @@ RULES = [
      lambda f: _filled("education.high_school_name", _HS.get("high_school_name"))),
     (r"high school.{0,30}(graduat|year|date)|(year|date) of high school", 
      lambda f: _filled("education.high_school_grad_year", _HS.get("high_school_grad_year"))),
+    (LANGUAGE_RX, lambda f: _language(f)),
     (r"preferred (office |work |job )?locations?|(office|location) preferences?|which (office|location)s?\b|"
      r"office locations?\b.{0,40}(prefer|work from|like)|prefer(red)? to work (from|in)",
      lambda f: _locations(f)),
@@ -346,6 +359,39 @@ def _authorized(f):
     (you may be eligible but not yet hold the permit), any other wording
     work_auth.authorized_to_work."""
     return P["authorized_now"] if NOW_RX.search(f.get("label") or "") else P["authorized"]
+
+
+def _level_rank(text):
+    t = (text or "").lower()
+    return next((r for r, rx in LEVELS if re.search(rf"\b({rx})\b", t)), None)
+
+
+def _language(f):
+    """Languages from profile.json "languages" [{name, level}]:
+    "which languages" checkboxes -> the options naming your languages; a
+    level question about one language -> the option nearest your level (at
+    most one step away, the lower one on a tie), else needs you."""
+    if not LANGUAGES:
+        return None
+    label, opts = f.get("label") or "", f.get("options") or []
+    named = [x for x in LANGUAGES if re.search(rf"\b{re.escape(x['name'])}\b", label, re.I)]
+    if len(named) == 1 and re.search(r"level|proficien|fluen|how well|rate", label, re.I):
+        lv = named[0].get("level")
+        if not lv or (isinstance(lv, str) and paths.PLACEHOLDER_RX.match(lv)):
+            return NeedsHuman(f"profile.json languages: no level for {named[0]['name']} yet")
+        want = _level_rank(lv)
+        if not opts:
+            return lv
+        ranked = [(o, _level_rank(o)) for o in opts]
+        ranked = [(o, r) for o, r in ranked if r is not None]
+        if want is None or not ranked:
+            return NeedsHuman(f"{named[0]['name']} level {lv!r}: no matching option")
+        o, r = min(ranked, key=lambda x: (abs(x[1] - want), x[1]))
+        return o if abs(r - want) <= 1 else NeedsHuman(f"{named[0]['name']} level {lv!r}: no close option")
+    if f["kind"] == "checkbox_group" and opts:
+        picked = [o for o in opts if any(re.match(rf"\s*{re.escape(x['name'])}\b", o, re.I) for x in LANGUAGES)]
+        return picked or None
+    return None
 
 
 def _filled(path, v):
