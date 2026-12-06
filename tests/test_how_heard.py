@@ -38,3 +38,18 @@ def test_closest_option_and_free_text():
             "options": [], "required": True}
     assert t.resolve(text, ctx=ctx("greenhouse/globex")) == "Company website"
     assert t.resolve(text, ctx=ctx("jobright")) == "Job board"
+
+
+def test_first_learn_wording():
+    f = {"id": "f1", "label": "How did you first learn about Globex as an employer?", "kind": "select",
+         "options": ["Globex blog", "Globex’s Career Site", "Built In", "Other"], "required": True}
+    assert t.resolve(f, ctx=ctx("greenhouse/globex")) == "Globex’s Career Site"
+
+
+def test_pronouns_from_the_profile_or_you(monkeypatch):
+    f = {"id": "f1", "label": "Pronouns", "kind": "select", "required": True,
+         "options": ["He/him/his", "She/her/hers", "They/them/theirs", "I prefer not to say"]}
+    assert isinstance(t.resolve(f), t.NeedsHuman)                              # not in profile.example
+    monkeypatch.setitem(t._I, "pronouns", "He/him")
+    assert t.resolve(f) == "He/him/his"
+    assert t.resolve(dict(f, label="Name Pronunciation", kind="text", options=[])) is None   # pronunciation: not this rule
