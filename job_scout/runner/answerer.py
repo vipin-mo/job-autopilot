@@ -317,7 +317,7 @@ CHOICE_KINDS = ("select", "radio", "yesno", "wd_select", "combobox", "wd_multise
 # a catch-all or placeholder option the model falls back on when it doesn't
 # know: on a required question that is a guess, not an answer
 GUESS_RX = re.compile(r"^\s*(other|other\W.*|select( one)?|please select.*|choose( one)?.*|-+|n/?a)\s*$", re.I)
-SOURCE_Q_RX = re.compile(r"how (did )?you (hear|heard|find|found|learn|learned)|\bsource\b|referr|"
+SOURCE_Q_RX = re.compile(r"how (did )?you (first )?(hear|heard|find|found|learn|learned)|\bsource\b|referr|"
                          r"where (did )?you (see|saw|find|found|hear|heard)", re.I)
 NOT_ON_RESUME_RX = re.compile(r"\bnot (on|in|listed on|included in|mentioned (on|in)) your (resume|résumé|cv)\b|"
                               r"(isn.t|is not|aren.t|are not) on your (resume|résumé|cv)", re.I)

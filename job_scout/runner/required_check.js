@@ -75,7 +75,8 @@
     const fixed = el.closest("[data-field-path], fieldset, [data-automation-id^='formField']");
     if (fixed) return fixed;
     const lab = el.labels && el.labels[0];
-    for (let n = el.parentElement, i = 0; n && n !== document.body && i < 5; n = n.parentElement, i++) {
+    // deep enough for react-select (Greenhouse): the input sits ~6 levels below its label's box
+    for (let n = el.parentElement, i = 0; n && n !== document.body && i < 8; n = n.parentElement, i++) {
       if (lab ? n.contains(lab) : n.querySelector("label, legend")) return n;
     }
     return el.parentElement;

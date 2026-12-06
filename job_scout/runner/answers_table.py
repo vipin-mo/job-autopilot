@@ -266,6 +266,7 @@ def pick_option(value, options):
 RULES = [
     # specific phrasings first: the broad rules below would otherwise grab them
     (r"pronounc", lambda f: None),                                     # model / leave to you
+    (r"\bpronouns?\b", lambda f: _filled("identity.pronouns", _I.get("pronouns"))),
     (r"unable to relocate|only work remotely|cannot relocate|can't relocate", lambda f: _yn_not(P["relocate"])),
     (r"country (phone )?code|phone country|dial(l?ing)? code", lambda f: P["country"]),
     (r"phone extension|^ext(ension)?\.?$", lambda f: ""),
@@ -353,7 +354,7 @@ RULES = [
     (r"consent|i agree|i certify|i acknowledge|terms and conditions|privacy (policy|notice)|"
      r"do you consent", lambda f: _consent(f)),
     (r"text message|sms|opt[- ]?in|newsletter|talent (community|network)|marketing", lambda f: _optout(f)),
-    (r"how (did )?you (hear|heard|find out|found out|learn|learned)|^\s*(lead |candidate )?source\b|referral source|"
+    (r"how (did )?you (first )?(hear|heard|find out|found out|learn|learned)|^\s*(lead |candidate )?source\b|referral source|"
      r"where (did )?you (find|found|hear|heard)", lambda f: _how_heard(f)),
     (r"today'?s date|date of signature|signature date|^date\b", lambda f: _today(f)),
 ]

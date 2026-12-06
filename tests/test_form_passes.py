@@ -177,3 +177,33 @@ def test_long_answers_are_never_retyped_key_by_key(chromium_page):
     f = form.read_fields(page)[0]
     form.fill(page, f, "word " * 300)      # fill() once; a keystroke retype would take minutes
     assert len(page.locator("#e").input_value()) == 1500
+
+
+REACT_SELECT = """<form><div class="select__container">
+  <label id="q1-label" for="q1" class="label select__label">Can you work onsite 5 days a week?<span aria-hidden="true">*</span></label>
+  <div class="select-shell"><span class="a11y"></span><div>
+    <div class="select__control"><div class="select__value-container">{value}
+      <div class="select__input-container" data-value=""><input class="select__input" id="q1" type="text"
+        aria-required="true" style="opacity:0"></div></div></div></div></div>
+</div></form>"""
+
+
+def test_required_check_sees_a_deeply_nested_react_select_value(chromium_page):
+    """Greenhouse's react-select: the required input sits 6 levels below its
+    label's box and stays empty; the chosen value is a separate single-value div."""
+    page = chromium_page
+    page.set_content(REACT_SELECT.format(value='<div class="select__single-value">Yes</div>'))
+    assert form.unanswered_required(page) == []
+    page.set_content(REACT_SELECT.format(value='<div class="select__placeholder">Select...</div>'))
+    assert form.unanswered_required(page) == ["Can you work onsite 5 days a week?"]
+
+
+def test_combobox_placeholder_is_not_a_value(chromium_page):
+    page = chromium_page
+    page.set_content(REACT_SELECT.format(value='<div class="select__placeholder">Select...</div>'))
+    f = {"id": "x", "kind": "combobox", "label": "Onsite?"}
+    page.evaluate("() => document.getElementById('q1').setAttribute('data-jr-id', 'x')")
+    assert form.verify(page, f, "Yes") is False
+    page.set_content(REACT_SELECT.format(value='<div class="select__single-value">Yes</div>'))
+    page.evaluate("() => document.getElementById('q1').setAttribute('data-jr-id', 'x')")
+    assert form.verify(page, f, "Yes") is True

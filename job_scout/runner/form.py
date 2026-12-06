@@ -374,8 +374,9 @@ def verify(page, f, value):
             return all(loc(page, f["optionIds"][f["options"].index(v)]).is_checked() for v in wanted)
         if k == "combobox":
             box = el.locator("xpath=ancestor::*[contains(@class,'select__control')][1]")
-            text = box.inner_text() if box.count() else el.input_value()
-            return bool(text.strip())
+            text = (box.inner_text() if box.count() else el.input_value()).strip()
+            # the placeholder ("Select...", "Choose one") is not a value
+            return bool(text) and not re.fullmatch(r"(?i)(select|choose|please select|start typing)\b.*", text)
         if k == "wd_select":
             got = el.inner_text().strip()
             return got == value or got.startswith(re.split(r"\s*\(", str(value))[0]) or (
