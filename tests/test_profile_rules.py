@@ -51,3 +51,21 @@ def test_office_choice_follows_preference_order():
     assert t.resolve(group) == ["Seattle, WA", "Palo Alto, CA", "New York, NY"]
     assert t.resolve(F("Preferred office location", "select", ["Denver, CO", "Washington, DC"])) is None
     assert t.resolve(F("Preferred work location")) == "Seattle, SF Bay Area, New York, Remote (US)"
+
+
+def test_eeo_never_goes_to_the_model():
+    opts = ["East Asian", "South Asian", "White", "I prefer not to say"]      # no option equals the profile value
+    v = t.resolve(F("How do you identify? (race/ethnicity)", "select", opts))
+    assert isinstance(v, t.NeedsHuman) and "EEO" in v.why
+    assert t.resolve(F("How do you identify? (race/ethnicity)", "select", opts, required=False)) == ""
+
+
+def test_prior_employment_for_any_length_of_time():
+    f = F("Have you previously been employed at Globex for any length of time?", "select",
+          ["I have not previously been employed at Globex", "I have been employed at Globex as an intern"])
+    assert t.resolve(f, company="Globex") == "I have not previously been employed at Globex"
+
+
+def test_employment_based_visa_sponsorship_wording():
+    f = F("Will you now, or in the future, require employment-based visa sponsorship?", "radio", ["Yes", "No"])
+    assert t.resolve(f) == "Yes"      # profile.example needs_sponsorship = Yes

@@ -314,7 +314,7 @@ RULES = [
     (r"without (requiring |needing |the need for |any )?(visa |employer |future )?sponsorship|"
      r"without (the )?need (of|for) sponsorship", lambda f: _yn_not(P["sponsor"])),
     (r"require (visa )?sponsorship|need sponsorship|sponsorship (for|now)|require.*immigration|"
-     r"require .{0,40}\bsponsor\b|\bsponsor (you|me)\b",
+     r"require .{0,40}\bsponsor(ship)?\b|\bsponsor (you|me)\b",
      lambda f: P["sponsor"]),
     (r"authori[sz]ed to work|legally authori[sz]ed|work authori[sz]ation|right to work", lambda f: _authorized(f)),
     (r"currently reside|reside in the united states|located in the us", lambda f: P["reside"]),
@@ -341,16 +341,16 @@ RULES = [
     (r"previously (worked|employed)|former employee|current or former|worked (for|at) (us|this)",
      lambda f: _prev_employed()),
     # EEO / self-identification
-    (r"gender identity|^gender$|^sex$|\bgender\b", lambda f: _gender(f)),
-    (r"\brace\b|racial|ethnic", lambda f: _race(f)),
-    (r"hispanic|latino|latinx", lambda f: _eeo("hispanic", f, yes_no=True)),
-    (r"veteran|protected veteran|military", lambda f: _veteran(f)),
-    (r"disabilit|chronic condition", lambda f: _disability(f)),
+    (r"gender identity|^gender$|^sex$|\bgender\b", lambda f: _eeo_only(_gender(f), f)),
+    (r"\brace\b|racial|ethnic", lambda f: _eeo_only(_race(f), f)),
+    (r"hispanic|latino|latinx", lambda f: _eeo_only(_eeo("hispanic", f, yes_no=True), f)),
+    (r"veteran|protected veteran|military", lambda f: _eeo_only(_veteran(f), f)),
+    (r"disabilit|chronic condition", lambda f: _eeo_only(_disability(f), f)),
     # a stand-alone "decline" checkbox: unticked unless the profile declines everything
     (r"^\s*(i do not want to answer|i don.t wish to answer|prefer not to (say|answer|disclose))\s*$",
      lambda f: bool(EEO.get("decline_all")) if f["kind"] == "checkbox" else None),
-    (r"sexual orientation", lambda f: _eeo("sexual_orientation", f)),
-    (r"transgender", lambda f: _eeo("transgender", f, yes_no=True)),
+    (r"sexual orientation", lambda f: _eeo_only(_eeo("sexual_orientation", f), f)),
+    (r"transgender", lambda f: _eeo_only(_eeo("transgender", f, yes_no=True), f)),
     (r"consent|i agree|i certify|i acknowledge|terms and conditions|privacy (policy|notice)|"
      r"do you consent", lambda f: _consent(f)),
     (r"text message|sms|opt[- ]?in|newsletter|talent (community|network)|marketing", lambda f: _optout(f)),
@@ -563,7 +563,7 @@ def _prev_employed():
 
 # "Have you (ever) worked at / been employed by X ...?" -> X
 WORKED_AT_RX = re.compile(r"\b(?:have you|did you)\s+(?:ever\s+)?(?:previously\s+)?(?:worked|been employed)\s+"
-                          r"(?:at|for|by)\s+(.+?)(?=\s+(?:in|as|before|previously|during|or any)\b|[,?(]|$)", re.I)
+                          r"(?:at|for|by)\s+(.+?)(?=\s+(?:in|as|before|previously|during|or any|for any|for a|at any)\b|[,?(]|$)", re.I)
 
 
 def asked_employer(label, company=""):
@@ -582,6 +582,14 @@ def _government(f):
     v = _S.get("government_employment")
     return v if v not in (None, "") else NeedsHuman(
         "government/military employment: add standing_answers.government_employment to profile.json")
+
+
+def _eeo_only(v, f):
+    """EEO answers come only from profile.json eeo, never from the model: no
+    matching option -> needs you (required) or blank (optional)."""
+    if v not in (None, ""):
+        return v
+    return NeedsHuman("EEO: no option matches profile.json eeo") if f.get("required") else ""
 
 
 def _gender(f):
