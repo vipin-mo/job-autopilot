@@ -22,6 +22,7 @@ approval.
                                    (merged match: [a]ll keeps the whole group, [m]ain only, [n]o)
   sponsor-confirm --all-unconfirmed  the same, for each flagged company in the queue + latest fetch; q quits
   everify COMPANY yes|no|unknown   record what you found at e-verify.gov (shown in review)
+  show N | URL | COMPANY            print a saved job description (data/postings; N = review number)
   companies                        per company: applications in the window (auto + manual), cap, last date
   export-sponsors                  write $JOBSEARCH_DIR/h1b-sponsors.csv from data/sponsors.json (no rebuild)
   import-picks                     import the daily Gmail picks ($JOBSEARCH_DIR/jobs-tracker.csv; see picks.py)
@@ -52,6 +53,7 @@ import company_cap  # noqa: E402
 import job_choices  # noqa: E402
 import manual_only  # noqa: E402
 import picks  # noqa: E402
+import postings  # noqa: E402
 from apply_tracking import norm_url, record_applied  # noqa: E402
 from company_key import aliases_path, company_key  # noqa: E402
 from paths import DATA_DIR, resume_pdf  # noqa: E402
@@ -575,6 +577,25 @@ ROUTE_LABEL = {"inbox": "to screening (ATS posting)", "off_site": "off_site.md (
                "csv_skipped": "skipped in the tracker", "known": "already in job-autopilot"}
 
 
+def cmd_show(args):
+    q = " ".join(args.query)
+    if q.isdigit():   # a number in the current review list
+        queue, approvals, log = load(TO_APPLY, []), load(APPROVALS, {}), load(APPLY_LOG, [])
+        todo = undecided(queue, approvals, log)
+        if not 1 <= int(q) <= len(todo):
+            sys.exit(f"review has {len(todo)} job(s)")
+        q = todo[int(q) - 1]["url"]
+    found = postings.find(q)
+    if not found:
+        sys.exit(f"no saved description for {q!r} (descriptions are saved when a job is queued or applied to)")
+    if len(found) > 1:
+        print(f"{len(found)} saved descriptions match {q!r}:")
+        for e in found:
+            print(f"  {e['company']} — {e['title']} ({e['saved']}, {e['kind']})\n      {e['url']}")
+        return
+    print(postings.text_of(found[0]) or f"(file missing: {found[0]['file']})")
+
+
 def cmd_companies(_args):
     usage = company_cap.Usage()
     rows = usage.companies()
@@ -675,6 +696,9 @@ def main():
     an.add_argument("value")
     an.set_defaults(fn=cmd_answer)
     sub.add_parser("companies").set_defaults(fn=cmd_companies)
+    sh = sub.add_parser("show")
+    sh.add_argument("query", nargs="+", help="review number, job URL, or company / title words")
+    sh.set_defaults(fn=cmd_show)
     sub.add_parser("import-picks").set_defaults(fn=cmd_import_picks)
     sub.add_parser("export-sponsors").set_defaults(fn=cmd_export_sponsors)
     lm = sub.add_parser("log-manual")

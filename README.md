@@ -179,6 +179,18 @@ python3 job_scout/auto_apply.py record URL --status submitted --note "applied by
 
 Jobs on sites without a form adapter are listed in `data/needs_you.md`.
 
+## Saved job descriptions
+
+Postings change and disappear, so the text is kept in
+`data/postings/<company>--<title>--<id>.md` (with a header: link, location,
+pay, source, H1B tier, fit score, dates): when discover adds a job to the
+queue, and again each time the runner opens it to apply (dry runs too), so
+you have the version you applied to. Jobs you applied to (submitted /
+unverified) are kept for good; the rest (skipped, closed, never approved)
+are deleted after `POSTINGS_KEEP_DAYS` (60) at the end of each discover.
+`auto_apply.py show <review number | URL | company>` prints one;
+`job-status.csv` has a `posting_file` column.
+
 ## Per-company cap
 
 At most `JOB_COMPANY_CAP` applications (default 2) per company in
