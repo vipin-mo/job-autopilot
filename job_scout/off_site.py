@@ -177,15 +177,18 @@ def render(store, lookup=None, today=None):
            "hosts in search.json off_site_hosts (read-only); those are listed whatever their age.",
            f"{len(rows)} listed" + (f"; {old} older than {max_age()} days not shown" if old else "")
            + (f"; {gone} closed" if gone else "") + ".", "",
-           "| # | H1B | Score | Company | Title | Posted | Host | Notes | Link |",
-           "|---:|---|---:|---|---|---|---|---|---|"]
+           "Cap = applications left at that company in the window (auto + manual).", "",
+           "| # | H1B | Score | Company | Cap | Title | Posted | Host | Notes | Link |",
+           "|---:|---|---:|---|---|---|---|---|---|---|"]
+    import company_cap
+    usage = company_cap.Usage()
     for i, (e, sp) in enumerate(rows, 1):
         h1b = sp.get("tier", "?") + (" ↓" if "h1b_declining" in (sp.get("flags") or []) else "")
         notes = e.get("gate") and f"skip: {e['gate']}" or e.get("evidence") or e.get("error") or ""
         url = (e.get("dest") or "").replace("|", "%7C").replace(")", "%29").replace(" ", "%20")
         out.append("| " + " | ".join([
             str(i), _cell(h1b), _cell("—" if e.get("score") is None else e["score"]), _cell(e.get("company")),
-            _cell(e.get("title")), _cell((posted(e) or "?") + (" (page)" if e.get("page_posted") else "")), _cell(e.get("host")), _cell(notes[:160]),
+            _cell(usage.slots(e.get("company") or "")), _cell(e.get("title")), _cell((posted(e) or "?") + (" (page)" if e.get("page_posted") else "")), _cell(e.get("host")), _cell(notes[:160]),
             f"[open]({url})" if url else ""]) + " |")
     return "\n".join(out) + "\n"
 

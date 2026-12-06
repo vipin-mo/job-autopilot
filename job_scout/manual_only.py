@@ -115,14 +115,17 @@ def render(store):
     out = ["# Manual-only jobs (apply by hand)", "",
            "Found by fetch_jobs.py at companies in manual_only_companies; never applied to by the tool.",
            "Best fit first; unscreened rows (score —) at the end.", "",
-           "| Score | Company | Title | Found | Flags | Evidence | Link |",
-           "|---:|---|---|---|---|---|---|"]
+           "Cap = applications left at that company in the window (auto + manual).", "",
+           "| Score | Company | Cap | Title | Found | Flags | Evidence | Link |",
+           "|---:|---|---|---|---|---|---|---|"]
+    import company_cap
+    usage = company_cap.Usage()
     for e in rows:
         flags = "; ".join(x for x in [e.get("flags", "")] + (e.get("red_flags") or []) if x)
         url = (e.get("url") or "").replace("|", "%7C").replace(")", "%29").replace(" ", "%20")
         link = f"[apply]({url})" if url else ""
         out.append("| " + " | ".join([
             _cell("—" if e.get("score") is None else e["score"]), _cell(e.get("company")),
-            _cell(e.get("title")), _cell(e.get("found")), _cell(flags),
+            _cell(usage.slots(e.get("company") or "")), _cell(e.get("title")), _cell(e.get("found")), _cell(flags),
             _cell(e.get("evidence")), link]) + " |")
     return "\n".join(out) + "\n"

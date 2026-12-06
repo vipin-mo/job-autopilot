@@ -22,6 +22,7 @@ approval.
                                    (merged match: [a]ll keeps the whole group, [m]ain only, [n]o)
   sponsor-confirm --all-unconfirmed  the same, for each flagged company in the queue + latest fetch; q quits
   everify COMPANY yes|no|unknown   record what you found at e-verify.gov (shown in review)
+  companies                        per company: applications in the window (auto + manual), cap, last date
   export-sponsors                  write $JOBSEARCH_DIR/h1b-sponsors.csv from data/sponsors.json (no rebuild)
   import-picks                     import the daily Gmail picks ($JOBSEARCH_DIR/jobs-tracker.csv; see picks.py)
   log-manual "COMPANY" "TITLE" [--url U] [--date D] [--via V]  a job you applied to yourself
@@ -47,6 +48,7 @@ from urllib.parse import urlparse
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "job_scout"))
 import ats_hosts  # noqa: E402
+import company_cap  # noqa: E402
 import job_choices  # noqa: E402
 import manual_only  # noqa: E402
 import picks  # noqa: E402
@@ -182,7 +184,9 @@ def cmd_review(args):
     todo = undecided(queue, approvals, log)
     for w in sponsors.health():
         print(w)
-    lines = [f"{i:>3}. {describe(j, sponsor=True)}\n     {j['url']}" for i, j in enumerate(todo, 1)]
+    usage = company_cap.Usage()
+    lines = [f"{i:>3}. {describe(j, sponsor=True)} {usage.label(j['company'])}\n     {j['url']}"
+             for i, j in enumerate(todo, 1)]
     print("\n".join(lines) or "Nothing awaiting a decision.")
     if args.write:
         APPROVAL_LIST.write_text(
@@ -219,6 +223,35 @@ def decide(args, decision):
                          **({"note": args.note} if getattr(args, "note", None) else {})}
         print(f"{decision}: {describe(j)}")
     save(APPROVALS, approvals)
+    if decision == "approve":
+        warn_caps(queue, approvals, log)
+
+
+def pending_approved(queue, approvals, log):
+    """Approved jobs still waiting to be applied to, highest score first."""
+    in_queue = {norm_url(j["url"]): j for j in queue}
+    jobs = [in_queue[nu] for nu, a in approvals.items() if a["decision"] == "approve"
+            and nu in in_queue and last_status(log, nu) not in STOP_STATUSES]
+    return sorted(jobs, key=lambda j: -j.get("score", 0))
+
+
+def warn_caps(queue, approvals, log, usage=None):
+    """After approving: companies whose used + approved-and-pending count is
+    over the cap, and which of their jobs `next` will hold (the lowest scores)."""
+    usage = usage or company_cap.Usage()
+    _, held = company_cap.hold(pending_approved(queue, approvals, log), usage)
+    by_co = {}
+    for h in held:
+        by_co.setdefault(company_cap.key(h["company"], usage.aliases), []).append(h)
+    for items in by_co.values():
+        c = items[0]["company"]
+        n = sum(company_cap.key(j["company"], usage.aliases) == company_cap.key(c, usage.aliases)
+                for j in pending_approved(queue, approvals, log))
+        print(f"warning: {c}: {usage.used(c)} used + {n} approved = {usage.used(c) + n} > cap {usage.cap(c)} "
+              f"in {usage.window}d; held until a slot frees:")
+        for h in items:
+            print(f"    held  {h['company']} — {h['title']}" + (f" (frees {h['frees_on']})" if h["frees_on"] else ""))
+    return held
 
 
 def cmd_status(_args):
@@ -235,7 +268,15 @@ def cmd_status(_args):
     for nu in dict.fromkeys(a["key"] for a in log):
         att = attempts(log, nu)
         if att[-1]["status"] in ("blocked", "unverified"):
-            print(f"  {att[-1]['status']:<9}{att[-1]['company']} — {att[-1]['title']}: {att[-1]['note']}")
+            print(f"  {att[-1]['status']:<9}{att[-1]['company']} — {att[-1]['title']}: {att[-1].get('note', '')}")
+    usage = company_cap.Usage()
+    near = [r for r in usage.companies() if r[2] >= r[3] - 1 and r[2] > 0]
+    if near:
+        print(f"companies at or near their cap ({usage.window}d window):")
+    for k, name, used, cap, last in near:
+        free = usage.frees_on(name)
+        print(f"  {name:<28} {used}/{cap}" + ("  AT CAP" if used >= cap else "  1 left")
+              + (f", next slot {free}" if used >= cap and free else ""))
 
 
 def cmd_next(args):
@@ -279,9 +320,10 @@ def cmd_next(args):
             "previous_attempts": attempts(log, nu),
             **({"captcha_blocked": True} if blocked_by_captcha else {}),
         })
+    work, held = company_cap.hold(work, company_cap.Usage())   # highest score first keeps the slot
     print(json.dumps({"budget_today": budget, "submitted_today": done_today,
                       "resume": str(resume_pdf()), "jobs": work[:budget],
-                      "approved_but_closed": dropped}, indent=1))
+                      "approved_but_closed": dropped, "held_for_company_cap": held}, indent=1))
 
 
 def cmd_record(args):
@@ -533,6 +575,18 @@ ROUTE_LABEL = {"inbox": "to screening (ATS posting)", "off_site": "off_site.md (
                "csv_skipped": "skipped in the tracker", "known": "already in job-autopilot"}
 
 
+def cmd_companies(_args):
+    usage = company_cap.Usage()
+    rows = usage.companies()
+    if not rows:
+        print("no applications on file yet")
+        return
+    w = max(len(r[1]) for r in rows)
+    print(f"{'company':<{w}}  used ({usage.window}d)  cap  last applied  next slot")
+    for k, name, used, cap, last in rows:
+        print(f"{name:<{w}}  {used:>11}  {cap:>3}  {last:<12}  {usage.frees_on(name) or '-' if used >= cap else '-'}")
+
+
 def cmd_export_sponsors(_args):
     import paths
     js = paths.jobsearch_dir()
@@ -620,6 +674,7 @@ def main():
     an.add_argument("label", help="part of the field's label (any case)")
     an.add_argument("value")
     an.set_defaults(fn=cmd_answer)
+    sub.add_parser("companies").set_defaults(fn=cmd_companies)
     sub.add_parser("import-picks").set_defaults(fn=cmd_import_picks)
     sub.add_parser("export-sponsors").set_defaults(fn=cmd_export_sponsors)
     lm = sub.add_parser("log-manual")

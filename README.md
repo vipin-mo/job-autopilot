@@ -179,6 +179,25 @@ python3 job_scout/auto_apply.py record URL --status submitted --note "applied by
 
 Jobs on sites without a form adapter are listed in `data/needs_you.md`.
 
+## Per-company cap
+
+At most `JOB_COMPANY_CAP` applications (default 2) per company in
+`JOB_COMPANY_WINDOW_DAYS` (default 30); `search.json` `"company_caps"`
+overrides it per company (e.g. `{"BigCo": 3}`). Company names are compared
+with `company_key()` (aliases included), so "Globex" and "Globex, Inc." are
+one company. Used = `submitted` / `unverified` runner applications plus the
+ones you made yourself (`log-manual`, and tracker rows imported as "applied").
+
+- `next` hands out the highest-scoring jobs first and holds the rest
+  (`held_for_company_cap`: company, title, url, used, cap, frees_on); held
+  jobs stay approved.
+- `approve` warns when approved-and-pending + used is over a company's cap.
+- The runner re-checks before the form opens (held, nothing recorded) and
+  right before the submit click (`blocked`: "company cap reached").
+- `review` shows `[Globex 1/2 in 30d]`; `status` lists companies at or near
+  their cap with the next free date; `auto_apply.py companies` prints the
+  table; `manual_only.md`, `manual_picks.md` and `off_site.md` show the slots left.
+
 ## H-1B sponsor history
 
 When `profile.json` says you need sponsorship, discover looks up every

@@ -312,11 +312,16 @@ def write_manual_picks(state, lookup=None):
     out = ["# Daily picks with only a job-board link (apply by hand)", "",
            "From jobs-tracker.csv: no employer posting was found, only LinkedIn / Glassdoor / Jobright. "
            "job-autopilot never opens those pages. Ranked: sponsor tier, then newest, then the daily fit score.", "",
-           "| # | H1B | Fit | Found | Company | Title | Location | Notes | Link |", "|---:|---|---:|---|---|---|---|---|---|"]
+           "Cap = applications left at that company in the window (auto + manual).", "",
+           "| # | H1B | Fit | Found | Company | Cap | Title | Location | Notes | Link |",
+           "|---:|---|---:|---|---|---|---|---|---|---|"]
+    import company_cap
+    usage = company_cap.Usage()
     for i, (r, tier) in enumerate(rows, 1):
         tag = " (manual-only)" if manual_only.is_manual_only(r["company"]) else ""
         out.append("| " + " | ".join(cell(x) for x in [i, tier, r.get("picks_score"), r.get("date_found"),
-                                                          r["company"] + tag, r["title"], r.get("location"),
+                                                          r["company"] + tag, usage.slots(r["company"]),
+                                                          r["title"], r.get("location"),
                                                           (r.get("notes") or "")[:140]]) + f" | [open]({r.get('link', '')}) |")
     MANUAL_PICKS.write_text("\n".join(out) + "\n")
     return len(rows)
