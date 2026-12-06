@@ -26,6 +26,7 @@ from playwright.sync_api import sync_playwright
 
 from . import adapters, answerer, banned_claims, config, form, gmail, resume_file, workday
 import ats_hosts  # noqa: E402 — on sys.path via config
+import company_cap  # noqa: E402
 import job_choices  # noqa: E402
 import picks  # noqa: E402
 import defense  # noqa: E402
@@ -105,10 +106,30 @@ def pre_form_reason(job):
     return None
 
 
+def cap_reason(job, usage=None):
+    """'company cap reached (2/2 in 30d; next slot …)' if one more application
+    at this company would go over its cap (company_cap.py), else None."""
+    return (usage or company_cap.Usage()).reached(job.get("company", ""))
+
+
 def skip_before_form(job, dry):
-    """"skipped" (and the reason recorded) if pre_form_reason() blocks the job, else None."""
+    """"skipped" (and the reason recorded) if pre_form_reason() blocks the job;
+    "held" (nothing recorded: it stays approved for when a slot frees) if the
+    company cap is reached; else None."""
     why = pre_form_reason(job)
-    return skip(job["url"], f"apply-time check: {why}", dry) if why else None
+    if why:
+        return skip(job["url"], f"apply-time check: {why}", dry)
+    cap = cap_reason(job)
+    if cap:
+        print(f"  held: {cap} (stays approved)")
+        return "held"
+    return None
+
+
+def cap_block_before_submit(job, dry):
+    """Defense in depth, right before the submit click: blocked if the cap is reached."""
+    cap = cap_reason(job)
+    return record(job["url"], "blocked", "company cap reached", dry) if cap else None
 
 
 def ineligible_reason(job, posting_text):
@@ -379,7 +400,8 @@ def apply_one(page, job, run_dir, dry):
             (run_dir / f"{job['slug']}-{tag}.json").write_text(json.dumps(
                 {"url": job["url"], "model_blank": job.get("model_blank", []), **data}, indent=1))
         return workday.apply(page, job, dry, record, shot, inflight, dump,
-                             recheck=lambda: skip_before_form(job, dry))
+                             recheck=lambda: skip_before_form(job, dry),
+                             cap_check=lambda: cap_block_before_submit(job, dry))
 
     skipped = skip_before_form(job, dry)
     if skipped:
@@ -465,6 +487,9 @@ def apply_one(page, job, run_dir, dry):
         if job.get("assist"):
             print("  [dry-run] assist: a live run would now wait for you to solve the CAPTCHA and click Submit")
         return "dry-run"
+    capped = cap_block_before_submit(job, dry)   # re-checked right before the click
+    if capped:
+        return capped
     if job.get("assist"):   # you solve the CAPTCHA and click Submit; the runner only watches
         return assist_submit(page, job, shot)
     if form.captcha_visible(page):

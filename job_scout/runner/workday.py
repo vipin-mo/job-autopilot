@@ -653,7 +653,8 @@ def open_apply(page, url):
     return None
 
 
-def apply(page, job, dry, record, shot, inflight, dump=lambda tag, data: None, recheck=lambda: None):
+def apply(page, job, dry, record, shot, inflight, dump=lambda tag, data: None, recheck=lambda: None,
+          cap_check=lambda: None):
     """recheck(): run.skip_before_form, the manual-only / defense / sponsor
     checks redone right before the form opens; a non-None result (the job
     was skipped and why recorded) is returned as is."""
@@ -772,6 +773,9 @@ def apply(page, job, dry, record, shot, inflight, dump=lambda tag, data: None, r
     if dry:
         print(f"  [dry-run] reached Review after {len(seen_steps)} step(s); screenshot {before}")
         return "dry-run"
+    capped = cap_check()   # the company cap, re-checked right before the click
+    if capped:
+        return capped
     inflight(True)
     _click(page, "pageFooterNextButton")  # "Submit" on the Review step
     page.wait_for_timeout(8000)
