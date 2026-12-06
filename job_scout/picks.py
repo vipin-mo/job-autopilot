@@ -330,7 +330,7 @@ def write_manual_picks(state, lookup=None):
 # --- export: $JOBSEARCH_DIR/job-status.csv ----------------------------------------------
 
 STATUS_FILE = "job-status.csv"
-STATUS_COLS = ["link", "employer_link", "company", "title", "status", "date", "via", "reason"]
+STATUS_COLS = ["link", "employer_link", "company", "title", "status", "date", "via", "reason", "posting_file"]
 STATUSES = ("queued", "approved", "waiting_referral", "applied", "manual_applied", "unverified", "blocked",
             "skipped", "closed", "needs_you", "manual_pick", "off_site")
 # when two sources describe one job, the stronger status wins
@@ -425,6 +425,10 @@ def status_rows():
         if k in rows and r.get("link"):   # the tracker row's own link, so the daily task can match it
             rows[k]["link"] = r["link"]
             rows[k]["employer_link"] = rows[k]["employer_link"] or r.get("employer_link", "")
+    saved = _load(DATA_DIR / "postings" / "index.json", {})   # data/postings: the saved description
+    by_key = {match_key(e.get("company", ""), e.get("title", "")): e["file"] for e in saved.values()}
+    for k, r in rows.items():
+        r["posting_file"] = by_key.get(k, "")
     return sorted(rows.values(), key=lambda r: (r["company"].lower(), r["title"].lower()))
 
 

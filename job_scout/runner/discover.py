@@ -53,6 +53,7 @@ import manual_only  # noqa: E402
 import needs_you  # noqa: E402
 import off_site  # noqa: E402
 import picks  # noqa: E402
+import postings  # noqa: E402
 import job_choices  # noqa: E402
 import seen_store  # noqa: E402
 import short_links  # noqa: E402
@@ -223,6 +224,7 @@ def screen(page, j, failures):
         txt = form.page_text(page, 30000)
     except Exception as ex:  # noqa: BLE001 — page didn't load
         return _load_failed(j, failures, f"{type(ex).__name__}: {str(ex).splitlines()[0][:120] if str(ex) else ''}")
+    j["_posting_text"] = txt   # saved (data/postings) if the job reaches the queue
     try:
         e = answerer.eligibility(txt, j["company"], j["title"])
     except Exception as ex:  # noqa: BLE001 — model error: not the page's fault, retry next run
@@ -506,7 +508,11 @@ def screen_url(url, dry_run):
         queue = auto_apply.load(auto_apply.TO_APPLY, [])
         if norm_url(url) not in {norm_url(q["url"]) for q in queue if q.get("url")}:
             j["red_flags"] = rep["red_flags"]
-            queue = sorted(queue + [queue_entry(j, e)], key=lambda x: -x.get("score", 0))
+            entry = queue_entry(j, e)
+            saved = postings.save(entry, txt, "queued")
+            if saved:
+                entry["posting_file"] = saved.name
+            queue = sorted(queue + [entry], key=lambda x: -x.get("score", 0))
             auto_apply.save(auto_apply.TO_APPLY, queue)
             print(f"added to {auto_apply.TO_APPLY.name} (not approved)")
     if not rep["manual_only"]:  # manual-only jobs stay listed in manual_only.md
@@ -641,6 +647,10 @@ def main():
                 print(f"skip  {j['company']} — {j['title']}: {why[:160]}")
                 continue
             entry = queue_entry(j, e)
+            if not args.dry_run:
+                saved = postings.save(entry, j.get("_posting_text", ""), "queued")
+                if saved:
+                    entry["posting_file"] = saved.name
             added.append(entry)
             if j.get("resume_track") and not args.dry_run:   # the daily pick's résumé
                 job_choices.set_resume(j["url"], j["resume_track"])
@@ -662,6 +672,10 @@ def main():
     failures.save()
     save_screened()
     picks.mark_screened([j for j in screened if j.get("picks_key")])
+    gone = postings.prune()
+    if gone:
+        print(f"postings: deleted {len(gone)} saved description(s) older than {postings.keep_days()} days "
+              "(not applied to)")
     short_links.save(links)
     off_site.save(off_store, sponsors.lookup)
     short_link_section(links, sum(1 for e in off_store.values() if off_site.current(e)))
