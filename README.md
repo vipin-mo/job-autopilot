@@ -115,12 +115,23 @@ bash deploy/setup.sh            # venv, Playwright Chromium, .env, profile/ from
    .venv/bin/python job_scout/auto_apply.py review               # numbered list of queued jobs
    .venv/bin/python job_scout/auto_apply.py approve 1 3 5-7      # approve some
    .venv/bin/python -m job_scout.runner.run --dry-run            # fill forms, never submit
-   .venv/bin/python -m job_scout.runner.run --url URL --handoff  # fill one form; YOU solve the CAPTCHA and click Submit
+   .venv/bin/python -m job_scout.runner.run --assist [--url URL]  # CAPTCHA-blocked jobs: it fills, YOU solve + Submit
    ```
 
    Look at the screenshots and `*-answers.json` files in `runs/<timestamp>/`.
 
 4. **Go live:** `.venv/bin/python -m job_scout.runner.run`
+
+### CAPTCHAs: assist mode
+
+The runner never solves or clicks a CAPTCHA. A job blocked by one is
+recorded `blocked` ("captcha …"). `run --assist` (or `--assist --url URL`
+for one approved job) opens a visible browser, fills the form exactly like a
+live run (pinned and profile answers only), runs the required-field check,
+checks the page is still on the job's ATS, and hands over: you solve the
+CAPTCHA and click Submit. The runner only watches for the confirmation page;
+it never clicks Submit, never changes an answer after the hand-off and calls
+no CAPTCHA service. Not available for Workday yet.
 
 ## Running unattended
 
@@ -405,7 +416,7 @@ to. Each file has one writer:
 | `MAX_POSTING_AGE_DAYS_BOARDS` | `60` | Same for your own Greenhouse/Ashby/Lever boards |
 | `RUNNER_MAX_LOAD_FAILS` | `3` | Runs a posting's page may fail to load before it goes to `data/needs_you.md` |
 | `SHORT_LINK_MAX_FAILS` | `3` | Runs a tracker short link may fail to resolve before it goes to `data/needs_you.md` |
-| `RUNNER_HANDOFF_WAIT` | `900` | `--handoff`: seconds the runner waits for you to submit (confirmation -> submitted; a submit sent but no confirmation -> unverified; nothing sent -> blocked) |
+| `ASSIST_TIMEOUT_MIN` | `10` | `run --assist`: minutes it waits for you to solve the CAPTCHA and click Submit (confirmation -> submitted "submitted by you (assist)"; timeout or closed window -> stays blocked "assist timed out"; a submit sent but no confirmation -> unverified) |
 | `OFF_SITE_SCREEN_MAX` | `10` | Off-site jobs (hosts in `off_site_hosts`) fit-scored per run, read-only |
 | `RUNNER_AUTO_APPROVE_DISCOVERED` | `0` | `1` = approve what passes screening automatically (never a job with a gating flag) |
 | `SPONSOR_POLICY` | `balanced` | `strict`: skip no-record and `deny` companies; `balanced`: skip `deny`, flag no-record ones `no_h1b_history`; `off`: info only |

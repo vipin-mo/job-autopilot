@@ -12,7 +12,7 @@ approval.
   approve 1 3 5-8 | --top N [--include-flagged] | --url URL ...
   skip    2 4 | --url URL ... [--note WHY]   hide from future reviews, never apply
   status                           approved/pending, today's submits, blocked
-  next [--cap N]                   JSON work list for the browser agent
+  next [--cap N] [--assist]        JSON work list for the browser agent (--assist: also CAPTCHA-blocked jobs)
   record URL --status S --note T   S: submitted | unverified | blocked | failed
   unblock URL                      make a blocked/unverified/failed job eligible again (resets retries)
   sponsor COMPANY [--json]         H-1B sponsor lookup: tier, evidence, legal names, top titles and
@@ -107,6 +107,15 @@ def posting_id(url):
     if m:
         return f"uuid:{m.group(1)}"
     return norm_url(url)
+
+
+CAPTCHA_NOTE_RX = re.compile(r"captcha|assist timed out", re.I)
+
+
+def captcha_blocked(log, nu):
+    """The job's last attempt was blocked by a CAPTCHA (or an assist run timed out)."""
+    a = attempts(log, nu)
+    return bool(a) and a[-1]["status"] == "blocked" and bool(CAPTCHA_NOTE_RX.search(a[-1].get("note") or ""))
 
 
 def attempts(log, nu):
@@ -241,8 +250,11 @@ def cmd_next(args):
     for x in log:
         latest[x["key"]] = x
     taken = {posting_id(x["url"]) for x in latest.values() if x["status"] in STOP_STATUSES}
+    done_ids = {posting_id(x["url"]) for x in latest.values() if x["status"] in ("submitted", "unverified")}
+    assist = getattr(args, "assist", False)
     for nu, a in sorted(approvals.items(), key=lambda kv: -by_url.get(kv[0], {}).get("score", 0)):
-        if a["decision"] != "approve" or last_status(log, nu) in STOP_STATUSES:
+        blocked_by_captcha = assist and captcha_blocked(log, nu)
+        if a["decision"] != "approve" or (last_status(log, nu) in STOP_STATUSES and not blocked_by_captcha):
             continue
         att = attempts(log, nu)
         since = max((i for i, x in enumerate(att) if x["status"] == "unblocked"), default=-1)
@@ -253,7 +265,7 @@ def cmd_next(args):
             dropped.append(a["url"])
             continue
         pid = posting_id(j["url"])
-        if pid in taken:
+        if pid in (done_ids if blocked_by_captcha else taken):
             continue
         taken.add(pid)
         work.append({
@@ -265,6 +277,7 @@ def cmd_next(args):
             **({"resume": job_choices.resume_for(j["url"])} if job_choices.resume_for(j["url"]) else {}),
             **{k: j[k] for k in ("how_heard", "cap_exempt_maybe") if j.get(k)},
             "previous_attempts": attempts(log, nu),
+            **({"captcha_blocked": True} if blocked_by_captcha else {}),
         })
     print(json.dumps({"budget_today": budget, "submitted_today": done_today,
                       "resume": str(resume_pdf()), "jobs": work[:budget],
@@ -576,7 +589,9 @@ def main():
         fn.decides = True
         s.set_defaults(fn=fn)
     sub.add_parser("status").set_defaults(fn=cmd_status)
-    n = sub.add_parser("next"); n.add_argument("--cap", type=int); n.set_defaults(fn=cmd_next)
+    n = sub.add_parser("next"); n.add_argument("--cap", type=int)
+    n.add_argument("--assist", action="store_true", help="also approved jobs blocked by a CAPTCHA (run --assist)")
+    n.set_defaults(fn=cmd_next)
     rc = sub.add_parser("record")
     rc.add_argument("url")
     rc.add_argument("--status", required=True, choices=["submitted", "unverified", "blocked", "failed"])
