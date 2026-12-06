@@ -207,3 +207,11 @@ def test_combobox_placeholder_is_not_a_value(chromium_page):
     page.set_content(REACT_SELECT.format(value='<div class="select__single-value">Yes</div>'))
     page.evaluate("() => document.getElementById('q1').setAttribute('data-jr-id', 'x')")
     assert form.verify(page, f, "Yes") is True
+
+
+def test_unanswered_dropdown_is_named_by_its_label_not_its_placeholder(chromium_page):
+    page = chromium_page
+    page.set_content("""<form><div class="field"><label>Pronouns<span>*</span></label>
+      <div><div class="select__control"><div class="select__placeholder">Select...</div>
+      <input aria-required="true" style="opacity:0"></div></div></div></form>""")
+    assert form.unanswered_required(page) == ["Pronouns"]

@@ -48,8 +48,11 @@
   const textArea = (el) => {
     for (let n = el.parentElement, i = 0; n && n !== document.body && i < 4; n = n.parentElement, i++) {
       // skip the control's own text (its value, a select's option list)
+      const lab = n.querySelector("label, legend");   // a real label in this box wins
+      if (lab && clean(lab.textContent)) return { box: n, label: strip(firstLine(lab)) };
       const own = new Set([clean(el.value || ""), ...(el.innerText || "").split("\n").map(clean)]);
-      const lines = (n.innerText || "").split("\n").map(clean).filter((l) => l && !own.has(l) && !/^[*✱]$/.test(l));
+      const lines = (n.innerText || "").split("\n").map(clean).filter((l) => l && !own.has(l) && !/^[*✱]$/.test(l)
+        && !/^(select|choose|please select|start typing)\b/i.test(l));   // a dropdown's placeholder is not its name
       if (lines.length) return { box: n, label: strip(lines[0]) };
     }
     return null;
