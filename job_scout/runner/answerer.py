@@ -734,6 +734,7 @@ def _ask_field(f, posting_text, company, title, resume_text=None, essays=(), avo
            f"appear in <uploaded_resume>; if there is none, reply {NEEDS}. Other essays may use anything "
            "in the sources.\n\n"
            f"<uploaded_resume>\n{resume_text[:12000]}\n</uploaded_resume>\n\n" if resume_text else "\n")
+        + _banned_prompt()
         + _story_prompt(essays, avoid)
         + f"<sources>\n{_sources()}\n</sources>\n\n"
         f"<job company={json.dumps(company)} title={json.dumps(title)}>\n{posting_text[:8000]}\n</job>\n\n"
@@ -759,6 +760,21 @@ def _ask_field(f, posting_text, company, title, resume_text=None, essays=(), avo
         return next((o for o in opts if o.lower().strip() == reply.lower().strip()), None) or \
             next((o for o in opts if reply.lower() in o.lower() or o.lower() in reply.lower()), None)
     return reply[:2000]
+
+
+def _banned_prompt():
+    """Your banned claims (profile/banned_claims.txt), so the model avoids
+    them up front; banned_claims.check still rejects any that slip through."""
+    try:
+        rules = banned_claims.load()
+    except Exception:  # noqa: BLE001
+        return ""
+    if not rules:
+        return ""
+    items = [f'"{r.phrase}"' + (f' (in any paragraph that mentions {r.scope})' if r.scope else "") for r in rules]
+    return ("- Never write these phrases or claims (a check rejects the whole answer if one appears; for a scoped "
+            "one, keep the word out of any paragraph that names that project, or put that project in its own "
+            "paragraph): " + "; ".join(items) + ".\n")
 
 
 def _story_prompt(essays, avoid):
