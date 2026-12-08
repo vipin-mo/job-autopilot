@@ -279,3 +279,15 @@ def test_account_only_flag_rules(monkeypatch, argv):
     with pytest.raises(SystemExit) as e:
         run.main()
     assert "--account-only needs --url URL" in str(e.value)
+
+
+def test_a_security_check_on_a_normal_run_is_blocked_not_retried(chromium_page, monkeypatch):
+    got = []
+    monkeypatch.setattr(run, "record", lambda url, status, note, dry: got.append((status, note)) or status)
+    site = Site(checks=5, clears=False)
+    page = open_site(chromium_page, site)
+    out = run.apply_one(page, {"url": JOB, "company": "Acme", "title": "Software Engineer", "slug": "x"},
+                        None, True)
+    assert out == "blocked" and got == [("blocked", run.SECURITY_CHECK_NOTE)]
+    assert site.job_hits == 1                 # loaded once, no second chance
+    page.context.close()

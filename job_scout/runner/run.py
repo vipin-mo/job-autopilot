@@ -306,6 +306,8 @@ def left_ats(page, ad):
 ASSIST_TIMEOUT_MIN = int(config.get("ASSIST_TIMEOUT_MIN", "10"))   # minutes you have to finish by hand
 ASSIST_NOTE = "submitted by you (assist)"
 ASSIST_TIMED_OUT = "assist timed out"
+SECURITY_CHECK_NOTE = ("Security Check (bot protection) on the job page: not retried; apply by hand, "
+                       "or decide yourself how to run it")
 
 
 def assist_submit(page, job, shot, wait=None, poll_ms=2000, clock=time.time):
@@ -461,6 +463,8 @@ def apply_one(page, job, run_dir, dry):
         return skip(job["url"], "queue flag: no_sponsorship", dry)
     page.goto(job["url"], wait_until="domcontentloaded", timeout=60000)
     page.wait_for_timeout(3000)
+    if form.security_check_visible(page):   # bot protection, not an outage: never retried or worked around
+        return record(job["url"], "blocked", SECURITY_CHECK_NOTE, dry)
     text = form.page_text(page, 30000)
     if form.looks_like_outage(text):  # often just a slow load: give it one more chance
         page.wait_for_timeout(8000)
