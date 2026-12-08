@@ -9,6 +9,11 @@ Workday account (_require_host: the host, and on shared myworkdaysite.com
 hosts also the company in the path); it is not logged, screenshotted (fields are masked), or sent to the
 answer model. A visible CAPTCHA, a verification step we can't complete by
 email, or a sign-in failure on an existing account -> blocked.
+
+New accounts: `run --url URL --account-only` (visible browser) creates and
+verifies one and stops; a CAPTCHA / Security Check is handed to you there.
+A live run submits only a job whose dry run reached Review after its account
+was created (dry_run_missing -> "Workday: dry run required").
 """
 import json
 import re
@@ -16,6 +21,7 @@ import time
 
 from . import answerer, config, form, gmail
 import ats_hosts  # noqa: E402 — on sys.path via config
+from apply_tracking import norm_url  # noqa: E402
 
 NO_CREDS = "Workday sign-in needed and ATS_EMAIL/ATS_PASSWORD are not set in .env"
 NO_LOGIN = "no live Workday session (RUNNER_NO_PASSWORD on) — do one normal sign-in pass to refresh it"
@@ -76,10 +82,54 @@ def _accounts():
     return json.loads(ACCOUNTS.read_text()) if ACCOUNTS.exists() else {}
 
 
-def _remember(account):
-    acc = _accounts()
-    acc.setdefault(account, {"created": time.strftime("%Y-%m-%d")})
+def _now():
+    return time.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def _save_accounts(acc):
+    ACCOUNTS.parent.mkdir(parents=True, exist_ok=True)
     ACCOUNTS.write_text(json.dumps(acc, indent=1))
+
+
+def _remember(account, **extra):
+    """First sign-in / creation of an account: {"created": date, "created_at":
+    time, …extra}. Later calls keep the first time (extra fields are updated)."""
+    acc, now = _accounts(), _now()
+    acc.setdefault(account, {"created": now[:10], "created_at": now}).update(extra)
+    _save_accounts(acc)
+
+
+DRY_RUN_REQUIRED = "Workday: dry run required"
+
+
+def note_dry_run(url, when=None):
+    """A --dry-run of this job reached Review on its account: remembered per
+    job ("dry_runs": {job URL: time}), so a live run can check for it."""
+    acc, account = _accounts(), ats_hosts.workday_account(url)
+    if account in acc:
+        acc[account].setdefault("dry_runs", {})[norm_url(url)] = when or _now()
+        _save_accounts(acc)
+
+
+def dry_run_missing(url):
+    """DRY_RUN_REQUIRED (+ what to do) unless this job had a dry run that
+    reached Review after its Workday account was created; else None. A live
+    Workday run never goes ahead without one, even when every answer comes
+    from the profile. Legacy entries without created_at use the date."""
+    e = _accounts().get(ats_hosts.workday_account(url))
+    if not e:
+        return f"{DRY_RUN_REQUIRED} (no account on file: run --url URL --account-only, then --dry-run)"
+    ran = (e.get("dry_runs") or {}).get(norm_url(url))
+    since = e.get("created_at") or e.get("created") or ""
+    if not ran or ran < since:
+        return f"{DRY_RUN_REQUIRED} (none since the account was created on {since[:10]}: run --url URL --dry-run)"
+    return None
+
+
+def no_handoff(page, where, then="", done=None):
+    """Default check (normal runs): a CAPTCHA / Security Check -> blocked."""
+    kind = form.bot_check(page)
+    return f"{kind.lower()} on {where}" if kind else None
 
 
 AUTH_SEL = ", ".join(A(x) for x in ("SignInWithEmailButton", "email", "signInSubmitButton",
@@ -126,7 +176,7 @@ def _sign_in(page, email, pw, account):
     return _signed_in(page)
 
 
-def _create(page, email, pw, account):
+def _fill_create(page, email, pw, account):
     if not _visible(page, A("createAccountSubmitButton")):
         _click(page, "createAccountLink")
         page.wait_for_timeout(1500)
@@ -137,6 +187,10 @@ def _create(page, email, pw, account):
     box = page.locator(A("createAccountCheckbox"))
     if box.count() and not box.is_checked():
         box.check(force=True)  # the account T&C consent (standing_answers.agree_to_consents in profile.json)
+
+
+def _create(page, email, pw, account):
+    _fill_create(page, email, pw, account)
     _click(page, "createAccountSubmitButton")
     page.wait_for_timeout(7000)
 
@@ -585,9 +639,18 @@ def _authenticate(page, host, tenant, account, back_to_form, shot, dry=False):
         return f"dry-run: would create a {tenant} Workday account for ATS_EMAIL (not done in a dry run)"
     since = time.time()
     _create(page, email, pw, account)
+    return _finish_create(page, host, account, email, pw, back_to_form, shot, since, no_handoff)
+
+
+def _finish_create(page, host, account, email, pw, back_to_form, shot, since, check, **how):
+    """After Create Account was clicked: errors, sign in, or confirm the
+    account through the emailed link and then sign in. None once signed in
+    (the account is recorded), else why not. check(page, where): the
+    CAPTCHA / Security Check gate (blocked, or handed to you)."""
     shot("auth-2-created")
-    if form.captcha_visible(page):
-        return "captcha on Workday account creation"
+    why = check(page, "Workday account creation")
+    if why:
+        return why
     errs = " ".join(_errors(page))
     if re.search(r"already|exists|in use", errs, re.I):
         return ("a Workday account already exists for this email with a different password "
@@ -595,16 +658,18 @@ def _authenticate(page, host, tenant, account, back_to_form, shot, dry=False):
     if errs:
         return f"Workday account creation failed: {errs[:200]}"
     if _signed_in(page):
-        _remember(account)
+        _remember(account, **how)
         return None
 
     # Some tenants just need a sign-in after creating; others email a link first.
-    back_to_form()
+    why = back_to_form()
+    if why and why != "closed":
+        return why
     if _visible(page, A("SignInWithEmailButton")):
         _click(page, "SignInWithEmailButton")
         page.wait_for_timeout(2000)
     if _visible(page, A("email")) and _sign_in(page, email, pw, account):
-        _remember(account)
+        _remember(account, **how)
         return None
     shot("auth-3-signin-after-create")
     try:
@@ -618,21 +683,80 @@ def _authenticate(page, host, tenant, account, back_to_form, shot, dry=False):
     page.goto(link, wait_until="domcontentloaded", timeout=60000)
     page.wait_for_timeout(5000)
     shot("auth-4-verified")
-    back_to_form()
+    why = check(page, "the Workday verification page") or back_to_form()
+    if why and why != "closed":
+        return why
     if _visible(page, A("SignInWithEmailButton")):
         _click(page, "SignInWithEmailButton")
         page.wait_for_timeout(2000)
     if not _signed_in(page) and not _sign_in(page, email, pw, account):
         shot("auth-5-signin-after-verify")
         return f"sign-in after verification failed: {' '.join(_errors(page))[:200]}"
-    _remember(account)
+    _remember(account, verified=_now(), **how)
     return None
 
 
-def open_apply(page, url):
-    """Job page -> Apply -> 'Autofill with Resume' (falls back to manual)."""
+def account_only(page, url, check, shot=lambda tag: None):
+    """run --url URL --account-only: open the job, create the Workday account
+    for ATS_EMAIL, confirm it by email, sign in, record it in
+    workday_accounts.json, and stop. No application form is filled and
+    nothing is submitted. check(page, where, then, done) is the hand-off for
+    a CAPTCHA / Security Check (run.handoff_check: you clear it; nothing is
+    clicked, reloaded or retried for you). Returns (ok, message)."""
+    if ats_hosts.ats_for(url) != "workday":
+        return False, f"not a Workday job link: {ats_hosts.hostname(url)}"
+    host, tenant, account = ats_hosts.hostname(url), ats_hosts.workday_tenant(url), ats_hosts.workday_account(url)
+    if not (tenant and account):
+        return False, f"can't tell the Workday company from this link: {url[:120]}"
+    known = _accounts().get(account)
+    if known:
+        return True, f"{account} is already on file (since {known.get('created')}); nothing done"
+    email, pw = config.get("ATS_EMAIL"), config.workday_password(tenant)
+    if not (email and pw):
+        return False, NO_CREDS
+    if config.get(config.workday_pw_key(tenant)) or _had_account(tenant):
+        return False, (f"{tenant} already has a Workday account for ATS_EMAIL (past emails or a per-tenant "
+                       "password): not creating another; a --dry-run signs in to it and records it")
+    back = lambda: open_apply(page, url, check=check)  # noqa: E731
+    try:
+        why = back()
+        if why:
+            return False, "posting closed" if why == "closed" else why
+        if _signed_in(page):
+            _remember(account, how="account-only (already signed in)")
+            return True, f"already signed in on {account}; recorded it"
+        if _visible(page, A("SignInWithEmailButton")):
+            _click(page, "SignInWithEmailButton")
+            page.wait_for_timeout(2000)
+        since = time.time()
+        _fill_create(page, email, pw, account)
+        shot("account-1-filled")
+        if form.bot_check(page):   # in the form: you clear it and click Create Account yourself
+            why = check(page, "the create-account form", then=", then click Create Account yourself",
+                        done=lambda: not _visible(page, A("createAccountSubmitButton")))
+            if why:
+                return False, why
+        else:
+            _click(page, "createAccountSubmitButton")
+        page.wait_for_timeout(7000)
+        why = _finish_create(page, host, account, email, pw, back, shot, since, check, how="account-only")
+    except WrongHost as e:
+        return False, str(e)
+    if why:
+        return False, why
+    shot("account-2-done")
+    return True, f"created and verified the {tenant} Workday account ({account}); signed in, nothing filled or submitted"
+
+
+def open_apply(page, url, check=None):
+    """Job page -> Apply -> 'Autofill with Resume' (falls back to manual).
+    None, "closed", or check()'s reason (a CAPTCHA / Security Check that
+    wasn't cleared) when check is given."""
     page.goto(url.split("?")[0], wait_until="domcontentloaded", timeout=60000)
     page.wait_for_timeout(5000)
+    why = check and check(page, "the job page")
+    if why:
+        return why
     if _visible(page, A("legalNoticeDeclineButton")):
         page.locator(A("legalNoticeDeclineButton")).click()  # decline non-essential cookies
     if _visible(page, A("invalid-content")):
@@ -661,6 +785,11 @@ def apply(page, job, dry, record, shot, inflight, dump=lambda tag, data: None, r
     host = ats_hosts.hostname(job["url"])
     if ats_hosts.ats_for(job["url"]) != "workday":
         return record(job["url"], "blocked", f"not a Workday host: {host}", dry)
+    if not dry:
+        need = dry_run_missing(job["url"])
+        if need:   # not recorded: the job stays approved, so the dry run can still pick it up
+            print(f"  blocked: {need} (not recorded; stays approved)")
+            return "dry-run-required"
     skipped = recheck()
     if skipped:
         return skipped
@@ -771,6 +900,7 @@ def apply(page, job, dry, record, shot, inflight, dump=lambda tag, data: None, r
 
     before = shot("review")
     if dry:
+        note_dry_run(job["url"])
         print(f"  [dry-run] reached Review after {len(seen_steps)} step(s); screenshot {before}")
         return "dry-run"
     capped = cap_check()   # the company cap, re-checked right before the click

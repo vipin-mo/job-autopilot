@@ -4,6 +4,7 @@
   python -m job_scout.runner.run --dry-run    # fill everything, never submit
   python -m job_scout.runner.run --url URL --dry-run   # one job (must be approved)
   python -m job_scout.runner.run --assist [--url URL]  # CAPTCHA-blocked jobs: it fills, YOU solve + Submit
+  python -m job_scout.runner.run --url URL --account-only  # Workday: create + verify the account, then stop
 
 Work list and bookkeeping go through job_scout/auto_apply.py (`next` /
 `record`), the same path the Chrome agent uses. Jobs on ATSs without an
@@ -344,6 +345,91 @@ def assist_submit(page, job, shot, wait=None, poll_ms=2000, clock=time.time):
     return after_submit(job["url"], "blocked", ASSIST_TIMED_OUT, False)
 
 
+def handoff_check(page, url, where, then="", done=None, wait=None, poll_ms=2000, clock=time.time):
+    """--account-only: a CAPTCHA or Security Check on the page is handed to
+    you, the way assist mode hands over a CAPTCHA. The runner prints what to
+    do and waits up to ASSIST_TIMEOUT_MIN for done() (default: the check is
+    gone). It never clicks inside it, reloads, retries, switches the browser
+    between hidden and visible, or calls a CAPTCHA service. None when the
+    page is clear (or you cleared it), else why it stopped. Handed over only
+    while the page is on the job's own ATS host."""
+    kind = form.bot_check(page)
+    if not kind:
+        return None
+    want = ats_hosts.ats_for(url)
+    if not want or ats_hosts.ats_for(page.url) != want:
+        return (f"{kind} on {where}, but the page is not on the job's ATS "
+                f"({ats_hosts.hostname(page.url) or page.url[:80]}); not handed over")
+    wait = ASSIST_TIMEOUT_MIN * 60 if wait is None else wait
+    done = done or (lambda: not form.bot_check(page))
+    print(f"  >>> {kind} on {where}: clear it yourself in the browser window{then}. "
+          f"Waiting up to {wait / 60:g} min…")
+    deadline, clear = clock() + wait, 0
+    while clock() < deadline:
+        try:
+            clear = clear + 1 if done() else 0
+            if clear >= 2:   # two reads in a row: a page mid-reload reads as empty, not as cleared
+                print("  cleared; continuing")
+                return None
+            page.wait_for_timeout(poll_ms)
+        except Exception:  # noqa: BLE001 — window closed
+            break
+    return f"{kind} on {where} not cleared within {wait / 60:g} min; stopped (nothing retried)"
+
+
+def same_job(a, b):
+    return a.split("?")[0].rstrip("/") == b.split("?")[0].rstrip("/")
+
+
+def account_only(url):
+    """run --url URL --account-only (Workday): one visible browser, create
+    and verify the account, record it, stop. The job must be approved and
+    pass the apply-time checks; nothing is recorded for the job itself."""
+    if ats_hosts.suspicious(url):
+        sys.exit(f"unsafe link, not opened: {ats_hosts.suspicious(url)}")
+    if ats_hosts.ats_for(url) != "workday":
+        sys.exit("--account-only is for Workday job links only")
+    jobs = json.loads(sh(["next", "--cap", "100000"]))["jobs"]
+    job = next((j for j in jobs if same_job(j["url"], url)), None)
+    if not job:
+        sys.exit("that URL is not in today's approved work list (approve it first)")
+    why = pre_form_reason(job)
+    if why:
+        sys.exit(f"not creating an account: {why}")
+    run_dir = config.RUNS_DIR / dt.datetime.now().strftime("%Y-%m-%d_%H%M%S")
+    run_dir.mkdir(parents=True)
+    slug = "".join(c if c.isalnum() else "-" for c in f"{job['company']}-account")[:80]
+    print(f"- {job['company']} — {job['title']}: Workday account only (visible browser); artifacts in {run_dir}")
+    with sync_playwright() as pw:
+        # visible from the start, for the whole run: never relaunched hidden or visible to get past a check
+        ctx = pw.chromium.launch_persistent_context(str(config.PROFILE_DIR), headless=False,
+                                                    viewport={"width": 1400, "height": 1000},
+                                                    env=config.child_env())
+        page = ctx.new_page()
+
+        def shot(tag):
+            path = run_dir / f"{slug}-{tag}.png"
+            page.screenshot(path=str(path), full_page=True)
+            return str(path)
+        try:
+            ok, msg = workday.account_only(
+                page, job["url"], shot=shot,
+                check=lambda pg, where, then="", done=None: handoff_check(pg, job["url"], where, then, done))
+        except Exception as e:  # noqa: BLE001
+            (run_dir / f"{slug}-error.txt").write_text(traceback.format_exc())
+            ok, msg = False, f"runner error: {type(e).__name__}: {str(e)[:300]}"
+        try:
+            SESSION.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            ctx.storage_state(path=str(SESSION))
+        except Exception:
+            pass
+        ctx.close()
+    print(f"  {'done' if ok else 'stopped'}: {msg}")
+    if ok:
+        print("  next: run --url URL --dry-run (a live Workday run needs one since the account was created)")
+    return ok
+
+
 def needs_note(needs):
     """The blocked note: unpinned model-written fields first ("unreviewed answer: ...")."""
     unrev = [n["question"][:120] for n in needs if n.get("unreviewed")]
@@ -569,7 +655,17 @@ def main():
     p.add_argument("--assist", "--handoff", dest="assist", action="store_true",
                    help="visible browser: fill CAPTCHA-blocked approved jobs (or --url), then YOU solve the "
                         "CAPTCHA and click Submit; the runner never touches either")
+    p.add_argument("--account-only", action="store_true",
+                   help="Workday, with --url: visible browser, create the account and verify it by email, then "
+                        "stop (no form, no submit); a CAPTCHA / Security Check is handed to you")
     args = p.parse_args()
+    if args.account_only:
+        if not args.url or args.dry_run or args.assist:
+            sys.exit("--account-only needs --url URL, and no --dry-run / --assist")
+        if config.paths.using_example():
+            sys.exit("profile/ not found: --account-only needs your own profile")
+        config.RUNS_DIR.mkdir(parents=True, exist_ok=True)
+        sys.exit(0 if account_only(args.url) else 1)
 
     config.RUNS_DIR.mkdir(parents=True, exist_ok=True)
     if config.paths.using_example() and not args.dry_run:
@@ -593,7 +689,7 @@ def main():
     if args.assist and not args.url:   # only the jobs a CAPTCHA blocked
         jobs = [j for j in jobs if j.get("captcha_blocked")]
     if args.url:
-        jobs = [j for j in jobs if j["url"].split("?")[0].rstrip("/") == args.url.split("?")[0].rstrip("/")]
+        jobs = [j for j in jobs if same_job(j["url"], args.url)]
         if not jobs:
             sys.exit("that URL is not in today's approved work list (approve it first)")
     for j in [j for j in jobs if ats_hosts.suspicious(j["url"])]:

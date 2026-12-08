@@ -116,6 +116,7 @@ bash deploy/setup.sh            # venv, Playwright Chromium, .env, profile/ from
    .venv/bin/python job_scout/auto_apply.py approve 1 3 5-7      # approve some
    .venv/bin/python -m job_scout.runner.run --dry-run            # fill forms, never submit
    .venv/bin/python -m job_scout.runner.run --assist [--url URL]  # CAPTCHA-blocked jobs: it fills, YOU solve + Submit
+   .venv/bin/python -m job_scout.runner.run --url URL --account-only  # Workday: create + verify the account, stop
    ```
 
    Look at the screenshots and `*-answers.json` files in `runs/<timestamp>/`.
@@ -384,7 +385,15 @@ to. Each file has one writer:
 ## Optional integrations
 
 - **Workday:** set `ATS_EMAIL` / `ATS_PASSWORD` in `.env`. The runner signs
-  in, or creates the account on a new tenant. Per-tenant passwords go in
+  in to accounts it knows. **New tenant:** `run --url URL --account-only`
+  (an approved job) opens a visible browser, creates the account, confirms
+  it by email, signs in, records it in `runs/workday_accounts.json` and
+  stops: no form, no submit. A Security Check or CAPTCHA is handed to you
+  as in assist mode (it waits `ASSIST_TIMEOUT_MIN`; it never clicks it,
+  reloads, retries, or switches between hidden and visible). **A live run
+  submits a Workday job only after a `--dry-run` of that job reached Review
+  since its account was created**; otherwise it stops with "Workday: dry run
+  required" (nothing recorded; the job stays approved). Per-tenant passwords go in
   `WORKDAY_PW_<TENANT>`: the first part of the host
   (`acme.wd5.myworkdayjobs.com` → `WORKDAY_PW_ACME`), or for
   `myworkdaysite.com` links the part after `/recruiting/`

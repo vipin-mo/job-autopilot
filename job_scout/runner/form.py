@@ -412,6 +412,27 @@ def captcha_visible(page):
     return False
 
 
+# A bot-protection interstitial in front of the site (seen on Workday):
+# a short page headed "Security Check" with a "Support ID: …" line.
+SECURITY_CHECK_RX = re.compile(r"^\s*security check\b", re.I)
+SUPPORT_ID_RX = re.compile(r"\bsupport id\s*:", re.I)
+
+
+def security_check_visible(page):
+    text = page_text(page, 3000)
+    return bool(SECURITY_CHECK_RX.match(text) or (len(text) < 2000 and SUPPORT_ID_RX.search(text)))
+
+
+def bot_check(page):
+    """'CAPTCHA' / 'Security Check' if one is showing, else None. Only reads
+    the page: nothing here clicks it, reloads, or calls a CAPTCHA service."""
+    if captcha_visible(page):
+        return "CAPTCHA"
+    if security_check_visible(page):
+        return "Security Check"
+    return None
+
+
 OUTAGE_RX = re.compile(r"currently unavailable|service interruption|something went wrong|temporarily unavailable|under maintenance|try again later|unexpected error", re.I)
 
 
