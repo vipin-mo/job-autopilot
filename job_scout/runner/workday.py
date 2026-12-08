@@ -745,7 +745,9 @@ def account_only(page, url, check, shot=lambda tag: None):
     if why:
         return False, why
     shot("account-2-done")
-    return True, f"created and verified the {tenant} Workday account ({account}); signed in, nothing filled or submitted"
+    how = ("confirmed through the emailed link" if _accounts().get(account, {}).get("verified")
+           else "Workday signed it in right away, no email confirmation asked")
+    return True, f"created the {tenant} Workday account ({account}; {how}); signed in, nothing filled or submitted"
 
 
 def open_apply(page, url, check=None):
