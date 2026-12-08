@@ -389,7 +389,9 @@ def apply_one(page, job, run_dir, dry):
         return skip(job["url"], reason, dry)
     # the description as of this application (data/postings; dry runs too)
     loc = (job.get("eligibility") or {}).get("location")
-    postings.save(job, text, "applying", meta={"location": loc} if loc else {})
+    src = job_choices.base_resume(job["resume"]) if job.get("resume") else config.RESUME
+    postings.save(job, text, "applying", meta={"location": loc} if loc else {},
+                  resume=(src.name, job.get("resume_text")))   # the résumé the employer gets
 
     if ad is adapters.WORKDAY:
         if job.get("assist") and not dry:   # Workday's own flow clicks Submit on its Review step

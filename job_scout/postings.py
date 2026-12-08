@@ -45,10 +45,11 @@ def file_for(job):
     return DIR / f"{_slug(job.get('company'), 30)}--{_slug(job.get('title'), 50)}--{hashlib.sha1(nu.encode()).hexdigest()[:8]}.md"
 
 
-def save(job, text, kind="queued", meta=None, today=None):
+def save(job, text, kind="queued", meta=None, today=None, resume=None):
     """Write the job's description with a short header; returns the path.
     Re-saving replaces the text (the newest version wins) but keeps the date
-    it was first saved."""
+    it was first saved. resume=(file name, text): the résumé uploaded for this
+    application, added at the end so you know what the employer got."""
     if not (text or "").strip():
         return None
     DIR.mkdir(parents=True, exist_ok=True)
@@ -64,10 +65,15 @@ def save(job, text, kind="queued", meta=None, today=None):
         v = meta.get(k, job.get(k))
         if v not in (None, ""):
             head.append(f"- {label}: {v}")
+    if resume:
+        head.append(f"- Résumé uploaded: {resume[0]}")
     head += [f"- Saved: {now} ({kind}); first saved {first}", "", "---", ""]
-    path.write_text("\n".join(head) + text.strip() + "\n", encoding="utf-8")
+    tail = (f"\n\n---\n\n## Résumé uploaded ({resume[0]})\n\n{(resume[1] or '(text not found)').strip()}\n"
+            if resume else "\n")
+    path.write_text("\n".join(head) + text.strip() + tail, encoding="utf-8")
     index[nu] = {"file": path.name, "company": job.get("company", ""), "title": job.get("title", ""),
-                 "url": job.get("url", ""), "saved": now, "first_saved": first, "kind": kind}
+                 "url": job.get("url", ""), "saved": now, "first_saved": first, "kind": kind,
+                 **({"resume": resume[0]} if resume else {})}
     INDEX.write_text(json.dumps(index, indent=1, sort_keys=True, ensure_ascii=False))
     return path
 

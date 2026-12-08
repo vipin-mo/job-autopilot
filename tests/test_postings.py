@@ -72,3 +72,11 @@ def test_show_command(store, monkeypatch, capsys):
     assert "Build APIs." in capsys.readouterr().out
     with pytest.raises(SystemExit, match="no saved description"):
         auto_apply.cmd_show(type("A", (), {"query": ["hooli"]})())
+
+
+def test_the_uploaded_resume_is_saved_with_the_posting(store):
+    p = postings.save(JOB, "Build APIs.", "applying", resume=("swe.pdf", "SAM EXAMPLE\nSoftware engineer"))
+    text = p.read_text()
+    assert "- Résumé uploaded: swe.pdf" in text and "## Résumé uploaded (swe.pdf)\n\nSAM EXAMPLE" in text
+    assert text.index("Build APIs.") < text.index("## Résumé uploaded")
+    assert postings.find("globex")[0]["resume"] == "swe.pdf"
