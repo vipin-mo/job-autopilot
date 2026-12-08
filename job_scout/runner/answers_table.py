@@ -266,7 +266,7 @@ def pick_option(value, options):
 RULES = [
     # specific phrasings first: the broad rules below would otherwise grab them
     (r"pronounc", lambda f: None),                                     # model / leave to you
-    (r"\bpronouns?\b", lambda f: _filled("identity.pronouns", _I.get("pronouns"))),
+    (r"\bpronouns?\b", lambda f: _pronouns(f)),
     (r"unable to relocate|only work remotely|cannot relocate|can't relocate", lambda f: _yn_not(P["relocate"])),
     (r"country (phone )?code|phone country|dial(l?ing)? code", lambda f: P["country"]),
     (r"phone extension|^ext(ension)?\.?$", lambda f: ""),
@@ -521,6 +521,14 @@ def _year_choice(f, year):
         return year
     other = next((o for o in opts if re.match(r"\s*other\b", o, re.I)), None)
     return other or NeedsHuman(f"{f.get('label', 'year')}: {year} is not among the options")
+
+
+def _pronouns(f):
+    """identity.pronouns: "He/him" or a list ["He", "Him", "His"] (joined with "/")."""
+    v = _I.get("pronouns")
+    if isinstance(v, list):
+        v = "/".join(str(x).strip() for x in v if str(x).strip())
+    return _filled("identity.pronouns", v)
 
 
 def _filled(path, v):
