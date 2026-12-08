@@ -584,7 +584,10 @@ def log_pinned_essay(f, text, job):
 
 
 def is_essay(f, val):
-    return f["kind"] == "textarea" and isinstance(val, str) and len(val.split()) >= 20
+    """An essay-length free-text answer (20+ words), in a textarea or a
+    one-line text field (some forms use those for essays): fact-checked and
+    held to the story rule."""
+    return f["kind"] in ("textarea", "text") and isinstance(val, str) and len(val.split()) >= 20
 
 
 def _model_answer(f, posting_text, company, title, resume_text, log):
