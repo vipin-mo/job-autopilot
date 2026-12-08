@@ -100,3 +100,11 @@ def test_checker_prompt_and_schema(monkeypatch):
     out = answerer.fact_check("Some essay.", [{"main": "A", "mentions": ["B"]}])
     assert out == {"untraced": [], "main_story": "X", "mentions": []}
     assert "UNTRACED if it adds any action" in got["system"] and '["A", "B"]' in got["prompt"]
+
+
+def test_an_essay_in_a_one_line_text_field_is_checked_too(fake):
+    f = {"id": "t1", "label": "What interests you about Initech?", "kind": "text", "options": [], "required": True}
+    fake["essays"] = [LONG]
+    fake["verdicts"] = [V("Globex index tuning", untraced=["That work taught me how much the access path matters."])]
+    answers, needs = answerer.answer([f], "p", "Initech", "SWE", job={})
+    assert answers == {} and "not traceable" in needs[0]["why"]

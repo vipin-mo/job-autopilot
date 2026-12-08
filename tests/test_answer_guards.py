@@ -142,3 +142,13 @@ def test_repeats_needs_real_overlap():
     assert answerer.repeats(LOC_B, [LOC_A])
     assert not answerer.repeats("I want to work on databases and query execution engines.", [LOC_A])
     assert not answerer.repeats("Yes", ["Yes"])                             # too short to judge
+
+
+def test_banned_claims_are_in_the_essay_prompt(monkeypatch, tmp_path):
+    rules = answerer.banned_claims.parse("record uptime\nproduction @ Orbit Planner\n")
+    monkeypatch.setattr(answerer.banned_claims, "load", lambda path=None: rules)
+    got = {}
+    monkeypatch.setattr(answerer.answer_api, "ask", lambda p, **k: got.setdefault("p", p) and "ok")
+    answerer._ask_field({"id": "f", "label": "Why Globex?", "kind": "textarea", "options": [], "required": True},
+                        "posting", "Globex", "SWE")
+    assert '"record uptime"' in got["p"] and '"production" (in any paragraph that mentions Orbit Planner)' in got["p"]

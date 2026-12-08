@@ -52,4 +52,6 @@ def test_pronouns_from_the_profile_or_you(monkeypatch):
     assert isinstance(t.resolve(f), t.NeedsHuman)                              # not in profile.example
     monkeypatch.setitem(t._I, "pronouns", "He/him")
     assert t.resolve(f) == "He/him/his"
+    monkeypatch.setitem(t._I, "pronouns", ["He", "Him", "His"])                # a list works too
+    assert t.resolve(f) == "He/him/his"
     assert t.resolve(dict(f, label="Name Pronunciation", kind="text", options=[])) is None   # pronunciation: not this rule
