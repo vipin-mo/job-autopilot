@@ -291,3 +291,21 @@ def test_a_security_check_on_a_normal_run_is_blocked_not_retried(chromium_page, 
     assert out == "blocked" and got == [("blocked", run.SECURITY_CHECK_NOTE)]
     assert site.job_hits == 1                 # loaded once, no second chance
     page.context.close()
+
+
+BAR = """<div data-automation-id="progressBar"><ol>
+<li>completed step 1 of 5<br>My Information</li><li>completed step 2 of 5<br>My Experience</li>
+<li>completed step 3 of 5<br>Application Questions 1 of 2</li><li>completed step 4 of 5<br>Voluntary Disclosures</li>
+<li>current step 5 of 5<br>Review</li></ol></div>"""
+
+
+def test_review_needs_every_step_checked(chromium_page):
+    page = chromium_page.context.browser.new_context().new_page()
+    page.set_content(BAR)
+    all_seen = ["My Information", "My Experience", "Application Questions 1 of 2", "Voluntary Disclosures", "Review"]
+    assert workday.steps_not_checked(page, all_seen) == []
+    skipped = [s for s in all_seen if s != "Application Questions 1 of 2"]
+    assert workday.steps_not_checked(page, skipped) == ["Application Questions 1 of 2"]
+    page.set_content("<p>no bar</p>")
+    assert workday.steps_not_checked(page, all_seen) == ["(progress bar unreadable)"]   # fail closed
+    page.context.close()

@@ -144,3 +144,20 @@ def test_history_panel_fields_are_never_answered_by_the_table(chromium_page):
               (("a", "Job Title"), ("b", "School or University"), ("c", "Overall Result (GPA)"),
                ("d", "Type to Add Skills"))]
     assert [f["id"] for f in workday.not_history(page, fields)] == ["d"]   # the stray GPA box too
+
+
+EDU = """<div aria-labelledby="Education-section">
+<div role="group" aria-labelledby="e1-panel"><div data-automation-id="formField-fieldOfStudy">
+  <input id="education-1--fieldOfStudy"><ul><li data-automation-id="selectedItem">Computer Science</li>
+  <li data-automation-id="selectedItem">Information Technology</li></ul></div></div>
+<div role="group" aria-labelledby="e2-panel"><div data-automation-id="formField-fieldOfStudy">
+  <input id="education-2--fieldOfStudy"><ul></ul></div></div></div>"""
+
+
+def test_a_pick_that_landed_in_another_degree_blocks(chromium_page):
+    page = chromium_page
+    page.set_content(EDU)
+    panels = page.locator('[aria-labelledby="Education-section"]').locator("[role=group][aria-labelledby$='-panel']")
+    entries = [{"field": "Computer Science"}, {"field": "Information Technology"}]
+    got = workday._fields_of_study_problems(panels, entries)
+    assert got == ["Education-section #1: fieldOfStudy holds ['Information Technology'], not this degree's"]

@@ -78,6 +78,23 @@ def _step(page):
         return ""
 
 
+def steps_not_checked(page, seen):
+    """Steps in the progress bar (before Review) that the runner never filled
+    and checked; ["(progress bar unreadable)"] if it can't be read (fail closed)."""
+    try:
+        text = page.locator(A("progressBar")).first.inner_text()
+    except Exception:  # noqa: BLE001
+        return ["(progress bar unreadable)"]
+    strip = lambda ln: re.sub(r"(?i)\b((not )?completed|current)?\s*step \d+ of \d+\b", "", ln).strip()  # noqa: E731
+    names = [strip(ln) for ln in text.split("\n") if strip(ln)]
+    if not names:
+        return ["(progress bar unreadable)"]
+    names = [n for n in names if not re.fullmatch(r"review", n, re.I)]
+    done = {re.sub(r"\s+", " ", x).strip().lower() for x in seen}
+    return [n for n in names if re.sub(r"\s+", " ", n).strip().lower() not in done
+            and not re.search(r"autofill with resume|^quick apply", n, re.I)]
+
+
 def _accounts():
     return json.loads(ACCOUNTS.read_text()) if ACCOUNTS.exists() else {}
 
@@ -269,6 +286,24 @@ def _wrong_fields(box, wanted):
     want = {w.strip().lower() for w in wanted}
     got = [t.strip().split("\n")[0].strip() for t in box.locator("[data-automation-id='selectedItem']").all_inner_texts()]
     return [g for g in got if g.lower() not in want]
+
+
+def _fields_of_study_problems(panels, entries):
+    """After every education panel is filled: each panel's field of study holds
+    only that entry's own names (seen: the bachelor's pick added to the master's)."""
+    out = []
+    for i, e in enumerate(entries):
+        try:
+            fos = _by_suffix(panels.nth(i), "fieldOfStudy")
+            if not (fos.count() and e.get("field")):
+                continue
+            box = fos.locator("xpath=ancestor::*[starts-with(@data-automation-id,'formField')][1]")
+            wrong = _wrong_fields(box, [e["field"], *e.get("fieldOptions", [])])
+        except Exception as ex:  # noqa: BLE001 — can't check it: fail closed
+            wrong = [f"(unreadable: {type(ex).__name__})"]
+        if wrong:
+            out.append(f"Education-section #{i + 1}: fieldOfStudy holds {wrong}, not this degree's")
+    return out
 
 
 def _fill_gpa(panel, e):
@@ -528,6 +563,8 @@ def fill_history(page, dump):
                                        (e.getAttribute('aria-label') || e.innerText || '').slice(0, 60)].join(' | '))""")})
                 except Exception:  # noqa: BLE001
                     pass
+        if section == "Education-section":   # a later panel's pick can land in an earlier one: re-check all
+            problems += _fields_of_study_problems(panels, entries)
     dump("history", {"employment": len(EMPLOYMENT), "education": len(EDUCATION), "problems": problems,
                     "seen_options": SEEN})
     return problems
@@ -950,6 +987,11 @@ def apply(page, job, dry, record, shot, inflight, dump=lambda tag, data: None, r
             shot(f"required-{len(seen_steps)}")
             return record(job["url"], "blocked", f"required field unanswered ({step}): "
                           + "; ".join(m[:120] for m in missing), dry)
+        now = _step(page)
+        if now and now != step:   # Workday moved on by itself: the step we filled is not the one Next would leave
+            shot(f"moved-{len(seen_steps)}")
+            return record(job["url"], "failed", f"the page left {step!r} by itself while it was being filled "
+                          f"(now {now!r}); not continuing", dry)
         if not _visible(page, A("pageFooterNextButton"), timeout=8000):
             shot(f"no-next-{len(seen_steps)}")
             return record(job["url"], "failed", f"no Next/Save button on step {step!r}", dry)
@@ -958,6 +1000,9 @@ def apply(page, job, dry, record, shot, inflight, dump=lambda tag, data: None, r
         return record(job["url"], "failed", f"never reached Review (steps: {seen_steps})", dry)
 
     before = shot("review")
+    unchecked = steps_not_checked(page, seen_steps)
+    if unchecked:   # e.g. a step Workday skipped: its saved-draft answers were never read or checked
+        return record(job["url"], "failed", "reached Review without checking step(s): " + "; ".join(unchecked), dry)
     if dry:
         note_dry_run(job["url"])
         print(f"  [dry-run] reached Review after {len(seen_steps)} step(s); screenshot {before}")
