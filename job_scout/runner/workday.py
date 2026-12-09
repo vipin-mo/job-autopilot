@@ -266,7 +266,9 @@ def field_required(el):
 
 def _fill_gpa(panel, e):
     """GPA goes only into a REQUIRED field, only on a 4-point scale (Workday's
-    GPA box has no scale; never converted). Optional or unclear -> left blank.
+    GPA box has no scale; never converted): the degree's gpa if its scale is
+    4.0, else its gpa_4 (an official 4.0-scale GPA you entered), else a
+    problem. Optional or unclear -> left blank.
     Returns a problem string, or None."""
     el = _by_suffix(panel, "gradeAverage")
     if not el.count():
@@ -279,7 +281,11 @@ def _fill_gpa(panel, e):
         return "GPA field: required, but profile.json has no gpa for this degree"
     scale = str(e.get("gpa_scale") or "4.0")
     if float(scale) != 4.0:
-        return f"GPA field: required, but this degree's GPA is on a {scale}-point scale (never converted)"
+        if e.get("gpa_4"):   # your official 4.0-scale GPA (e.g. a credential evaluation), typed as given
+            el.fill(str(e["gpa_4"]))
+            return None
+        return (f"GPA field: required, but this degree's GPA is on a {scale}-point scale (never converted; "
+                "add gpa_4 to the entry if you have an official 4.0-scale GPA)")
     el.fill(str(e["gpa"]))
     return None
 

@@ -89,7 +89,9 @@ bash deploy/setup.sh            # venv, Playwright Chromium, .env, profile/ from
 
    Your GPA (`gpa` and `gpa_scale` in each `educationEntries` item) is typed
    only into required GPA fields, and only on a matching scale. It is never
-   converted between scales or sent to the model.
+   converted between scales or sent to the model. For a degree graded on
+   another scale, `gpa_4` (an official 4.0-scale GPA, e.g. from a credential
+   evaluation, typed by you) goes into Workday's scale-less GPA box.
 
    Any `profile.json` value of the form `TODO_<NAME>` (capitals) marks a fact
    you still have to fill in: the runner lists those fields and refuses to run

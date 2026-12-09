@@ -117,3 +117,13 @@ def test_workday_never_types_a_gpa_on_another_scale(chromium_page):
     other = {**BACHELORS, "gpa": "4.5", "gpa_scale": "5.0"}
     problem = workday._fill_gpa(page.locator("#p-req"), other)
     assert "5.0-point" in problem and page.locator("#e1--gradeAverage").input_value() != "4.5"
+
+
+def test_workday_uses_your_official_4_point_gpa_when_given(chromium_page):
+    page = chromium_page
+    page.set_content(PANEL)
+    other = {**BACHELORS, "gpa": "8.5", "gpa_scale": "10", "gpa_4": "3.6"}
+    assert workday._fill_gpa(page.locator("#p-req"), other) is None
+    assert page.locator("#e1--gradeAverage").input_value() == "3.6"      # as given, not computed
+    assert workday._fill_gpa(page.locator("#p-optional"), other) is None
+    assert page.locator("#e3--gradeAverage").input_value() == ""         # optional: still blank
