@@ -127,3 +127,20 @@ def test_workday_uses_your_official_4_point_gpa_when_given(chromium_page):
     assert page.locator("#e1--gradeAverage").input_value() == "3.6"      # as given, not computed
     assert workday._fill_gpa(page.locator("#p-optional"), other) is None
     assert page.locator("#e3--gradeAverage").input_value() == ""         # optional: still blank
+
+
+HISTORY_STEP = """
+<div aria-labelledby="Work-Experience-section"><label>Job Title<input data-jr-id="a"></label></div>
+<div aria-labelledby="Education-section"><label>School or University<input data-jr-id="b"></label></div>
+<div><label>Overall Result (GPA)<input data-jr-id="c"></label></div>
+<div><label>Type to Add Skills<input data-jr-id="d"></label></div>
+"""
+
+
+def test_history_panel_fields_are_never_answered_by_the_table(chromium_page):
+    page = chromium_page
+    page.set_content(HISTORY_STEP)
+    fields = [{"id": i, "label": label, "kind": "text"} for i, label in
+              (("a", "Job Title"), ("b", "School or University"), ("c", "Overall Result (GPA)"),
+               ("d", "Type to Add Skills"))]
+    assert [f["id"] for f in workday.not_history(page, fields)] == ["d"]   # the stray GPA box too

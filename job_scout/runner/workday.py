@@ -511,6 +511,21 @@ def in_history_sections(page, fields):
         [ids, list(HISTORY_SECTIONS)]))
 
 
+# The labels of fields inside a work / education panel: a backstop for fields
+# in_history_sections misses (seen: a panel's GPA box outside its section).
+HISTORY_LABEL_RX = re.compile(r"^\s*(job title|company|location|work experience|i currently work here|from\b|to\b|"
+                              r"role description|school or university|degree|field of study|overall result|gpa\b)",
+                              re.I)
+
+
+def not_history(page, fields):
+    """On the My Experience step: the fields the table / model may answer, i.e.
+    all but those of the history panels (fill_history types those from
+    profile.json; answering them again overwrote one panel with another's)."""
+    skip = in_history_sections(page, fields)
+    return [f for f in fields if f["id"] not in skip and not HISTORY_LABEL_RX.match(f.get("label") or "")]
+
+
 def _reset_password(page, host, tenant, account, email, pw, back_to_form, shot):
     """Forgot-password -> Gmail reset link -> set password to ATS_PASSWORD ->
     sign in. Returns None on success, else a reason string. Opt-in (the caller
@@ -864,14 +879,18 @@ def apply(page, job, dry, record, shot, inflight, dump=lambda tag, data: None, r
 
         fields = [f for f in form.read_fields(page) if f["kind"] != "file"]
         if history:
-            skip = in_history_sections(page, fields)
-            fields = [f for f in fields if f["id"] not in skip]
+            fields = not_history(page, fields)
         bot_q = [f["label"] for f in fields if form.BOT_CHECK_RX.search(f["label"])]
         if bot_q:
             return record(job["url"], "blocked", f"bot/human check, apply by hand: {bot_q[0][:150]}", dry)
         if fields:
-            ask = lambda fs: answerer.answer(fs, posting, job["company"], job["title"],  # noqa: E731
-                                             resume_text=job.get("resume_text"), job=job)
+            def ask(fs, history=history):
+                if history:   # every pass, not just the first: later re-reads see the panels as "new"
+                    fs = not_history(page, fs)
+                if not fs:
+                    return {}, []
+                return answerer.answer(fs, posting, job["company"], job["title"],
+                                       resume_text=job.get("resume_text"), job=job)
             answers, needs = ask(fields)
             passes = [{"fields": fields, "answers": answers, "needs": needs}]
             if needs:
