@@ -238,6 +238,10 @@ AFFIRM = re.compile(r"\byes\b|i (consent|agree|certify|acknowledge|authorize)|"
 DENY = re.compile(r"\bno\b|not|don't|do not|decline|neither", re.I)
 
 
+US_NAMES = ("united states of america", "united states", "usa", "us", "u.s.")
+DIAL_CODE = re.compile(r"\(\+\d[\d\s-]*\)")
+
+
 def pick_option(value, options):
     """Map a canonical value onto one of a choice field's option strings."""
     if not options:
@@ -254,11 +258,14 @@ def pick_option(value, options):
                 return o
             if not want_yes and den and not aff:
                 return o
-    for o in options:  # substring either way
-        ol = o.lower()
-        if v and (v in ol or ol in v):
-            return o
-    return None
+    if v in US_NAMES:   # never "… Minor Outlying Islands" or a phone code by substring
+        hit = next((low[n] for n in US_NAMES if n in low), None)
+        if hit:
+            return hit
+    near = [o for o in options if v and (v in o.lower() or o.lower() in v)]   # substring either way
+    # "United States of America (+1)" is a phone code: a plain country option wins
+    plain = [o for o in near if not DIAL_CODE.search(o)]
+    return (plain or near or [None])[0]
 
 
 # (label regex, handler) — handler(field) returns the canonical value (pre
