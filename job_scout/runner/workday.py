@@ -264,6 +264,13 @@ def field_required(el):
     return el.evaluate(_REQUIRED_JS)
 
 
+def _wrong_fields(box, wanted):
+    """Selected field-of-study items that aren't one of the wanted names (any case)."""
+    want = {w.strip().lower() for w in wanted}
+    got = [t.strip().split("\n")[0].strip() for t in box.locator("[data-automation-id='selectedItem']").all_inner_texts()]
+    return [g for g in got if g.lower() not in want]
+
+
 def _fill_gpa(panel, e):
     """GPA goes only into a REQUIRED field, only on a 4-point scale (Workday's
     GPA box has no scale; never converted): the degree's gpa if its scale is
@@ -420,9 +427,19 @@ def _fill_school(page, panel, e):
     fos = _by_suffix(panel, "fieldOfStudy")
     if fos.count() and e.get("field"):
         box = fos.locator("xpath=ancestor::*[starts-with(@data-automation-id,'formField')][1]")
+        wanted = [e["field"], *e.get("fieldOptions", [])]
+        # a choice that isn't one of yours (e.g. left in the saved draft) is removed, never kept
+        for _ in range(3):
+            if not _wrong_fields(box, wanted):
+                break
+            charm = box.locator("[data-automation-id='selectedItem'] [data-automation-id='DELETE_charm']")
+            if not charm.count():
+                break
+            charm.first.click()
+            page.wait_for_timeout(600)
         # tenants name majors differently: try the profile's field, then its listed
         # alternatives (fieldOptions), exact match only — never a nearest guess
-        for name in [e["field"], *e.get("fieldOptions", [])]:
+        for name in wanted:
             if box.locator("[data-automation-id='selectedItem']").count():
                 break
             fos.click()
@@ -432,15 +449,30 @@ def _fill_school(page, panel, e):
             hit = page.locator("[data-automation-id='promptOption']:visible, [role=option]:visible").filter(
                 has_text=re.compile(rf"^\s*{re.escape(name)}\s*$", re.I))
             if hit.count():
-                hit.first.click()
-                page.wait_for_timeout(600)
+                # the same name can be listed more than once (one in lower case that doesn't
+                # select): exact-case entries first, then the rest, until one sticks
+                texts = [t.strip() for t in hit.all_inner_texts()]
+                order = sorted(range(len(texts)), key=lambda i: texts[i] != name)[:6]
+                for i in order:
+                    try:
+                        hit.nth(i).click(timeout=3000)
+                    except Exception:  # noqa: BLE001 — a duplicate hidden by the last click
+                        continue
+                    page.wait_for_timeout(800)
+                    if box.locator("[data-automation-id='selectedItem']").count():
+                        break
             else:
                 SEEN.append({"field_search": name, "options": _visible_options(page)})
                 page.keyboard.press("Escape")
                 fos.fill("")
+        if not box.locator("[data-automation-id='selectedItem']").count():   # what the prompt shows now
+            SEEN.append({"field_unselected": e["field"], "options": _visible_options(page),
+                         "box": re.sub(r"\s+", " ", box.inner_text())[:600]})
         _close_popups(page)
         if not box.locator("[data-automation-id='selectedItem']").count():
             bad.append(f"fieldOfStudy (no option named {e['field']!r}; add fieldOptions in profile.json)")
+        elif _wrong_fields(box, wanted):
+            bad.append(f"fieldOfStudy holds {_wrong_fields(box, wanted)} (not one of yours, could not remove it)")
     gpa_problem = _fill_gpa(panel, e)
     if gpa_problem:
         bad.append(gpa_problem)

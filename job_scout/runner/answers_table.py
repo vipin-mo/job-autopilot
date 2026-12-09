@@ -321,7 +321,8 @@ RULES = [
     (r"without (requiring |needing |the need for |any )?(visa |employer |future )?sponsorship|"
      r"without (the )?need (of|for) sponsorship", lambda f: _yn_not(P["sponsor"])),
     (r"require (visa )?sponsorship|need sponsorship|sponsorship (for|now)|require.*immigration|"
-     r"require .{0,40}\bsponsor(ship)?\b|\bsponsor (you|me)\b",
+     r"require .{0,40}\bsponsor(ship)?\b|\bsponsor (you|me)\b|"
+     r"\bneed\b.{0,80}\bsponsorship\b|immigration (support|sponsorship)",
      lambda f: P["sponsor"]),
     (r"authori[sz]ed to work|legally authori[sz]ed|work authori[sz]ation|right to work", lambda f: _authorized(f)),
     (r"currently reside|reside in the united states|located in the us", lambda f: P["reside"]),
@@ -626,8 +627,10 @@ def _veteran(f):
     opts = f.get("options") or []
     if want == "decline":
         return next((o for o in opts if DECLINE_RX.search(o)), None)
-    if want == "no":
-        return next((o for o in opts if re.search(r"not a (protected )?veteran|i am not", o, re.I)), "Not a protected veteran")
+    if want == "no":   # "I am not a veteran" first; never "I identify as a veteran, just not a protected one"
+        ok = [o for o in opts if not re.match(r"\s*i identify as", o, re.I)]
+        return next((o for o in ok if re.search(r"\bnot a veteran\b", o, re.I)), None) or \
+            next((o for o in ok if re.search(r"not a protected veteran|i am not", o, re.I)), "Not a protected veteran")
     return _eeo("veteran", f, yes_no=True)
 
 
